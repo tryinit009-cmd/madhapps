@@ -1,0 +1,8 @@
+{
+  "name": "MADHAPPS",
+  "description": "Aplikasi Android WebView modern dengan navigasi mengambang, tarik untuk muat ulang, upload/download file, dan keamanan HTTPS.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
