@@ -12,14 +12,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -28,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.GppBad
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -63,13 +67,15 @@ import com.example.ui.theme.SplashGlowEmerald
 import com.example.ui.theme.SplashGradientBottom
 import com.example.ui.theme.SplashGradientMid
 import com.example.ui.theme.SplashGradientTop
+import com.example.update.UpdateDialogState
+import com.example.update.UpdateDownloadStatus
 
 @Composable
 fun SplashScreenOverlay(
   visible: Boolean,
   modifier: Modifier = Modifier,
 ) {
-  val logoScale = remember { Animatable(0.9f) }
+  val logoScale = remember { Animatable(0.92f) }
   LaunchedEffect(visible) {
     if (visible) {
       logoScale.animateTo(
@@ -86,7 +92,7 @@ fun SplashScreenOverlay(
   AnimatedVisibility(
     visible = visible,
     enter = fadeIn(tween(150)),
-    exit = fadeOut(tween(380)),
+    exit = fadeOut(tween(350)),
     modifier = modifier,
   ) {
     Box(
@@ -102,7 +108,6 @@ fun SplashScreenOverlay(
           .drawBehind {
             val w = size.width
             val h = size.height
-            // Aurora glow kiri-atas (nuansa emerald MADHAPPS)
             drawCircle(
               brush =
                 Brush.radialGradient(
@@ -113,7 +118,6 @@ fun SplashScreenOverlay(
               center = Offset(w * 0.18f, h * 0.22f),
               radius = w * 0.72f,
             )
-            // Aurora glow kanan-bawah (nuansa biru AI Studio)
             drawCircle(
               brush =
                 Brush.radialGradient(
@@ -124,19 +128,8 @@ fun SplashScreenOverlay(
               center = Offset(w * 0.85f, h * 0.78f),
               radius = w * 0.78f,
             )
-            // Halo lembut tepat di belakang logo tengah
-            drawCircle(
-              brush =
-                Brush.radialGradient(
-                  colors = listOf(Color.White.copy(alpha = 0.16f), Color.Transparent),
-                  center = Offset(w * 0.5f, h * 0.46f),
-                  radius = w * 0.46f,
-                ),
-              center = Offset(w * 0.5f, h * 0.46f),
-              radius = w * 0.46f,
-            )
           }
-          .windowInsetsPadding(WindowInsets.safeDrawing)
+          .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
           .padding(horizontal = 32.dp, vertical = 24.dp)
           .testTag("splash_overlay"),
     ) {
@@ -145,26 +138,28 @@ fun SplashScreenOverlay(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
       ) {
-        Image(
-          painter = painterResource(id = R.drawable.img_madhapps_logo),
-          contentDescription = stringResource(R.string.app_name),
-          contentScale = ContentScale.Fit,
+        Surface(
+          shape = RoundedCornerShape(32.dp),
+          color = Color.White.copy(alpha = 0.12f),
+          shadowElevation = 0.dp,
           modifier =
             Modifier
-              .size(236.dp)
               .graphicsLayer {
                 scaleX = logoScale.value
                 scaleY = logoScale.value
               }
-              .testTag("splash_logo"),
-        )
-        Spacer(modifier = Modifier.height(4.dp))
+              .padding(6.dp),
+        ) {
+          Image(
+            painter = painterResource(id = R.drawable.img_madhapps_logo),
+            contentDescription = stringResource(R.string.app_name),
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.size(220.dp).padding(8.dp).testTag("splash_logo"),
+          )
+        }
+        Spacer(modifier = Modifier.height(16.dp))
         LinearProgressIndicator(
-          modifier =
-            Modifier
-              .width(148.dp)
-              .height(4.dp)
-              .clip(CircleShape),
+          modifier = Modifier.width(148.dp).height(4.dp).clip(CircleShape),
           color = SplashAccentMint,
           trackColor = Color.White.copy(alpha = 0.18f),
           strokeCap = StrokeCap.Round,
@@ -343,6 +338,134 @@ fun ExitConfirmationDialog(
         modifier = Modifier.height(48.dp).testTag("exit_cancel_button"),
       ) {
         Text(text = stringResource(R.string.cancel))
+      }
+    },
+  )
+}
+
+@Composable
+fun UpdateAvailableDialog(
+  updateState: UpdateDialogState,
+  onInstall: () -> Unit,
+  onRetryDownload: () -> Unit,
+  onOpenRelease: () -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val status = updateState.status
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    icon = {
+      Icon(
+        imageVector = Icons.Rounded.SystemUpdate,
+        contentDescription = stringResource(R.string.update_title, updateState.release.tagName),
+        tint = MaterialTheme.colorScheme.primary,
+      )
+    },
+    title = {
+      Text(
+        text = stringResource(R.string.update_title, updateState.release.tagName),
+        style = MaterialTheme.typography.titleLarge,
+      )
+    },
+    text = {
+      Column(modifier = Modifier.fillMaxWidth()) {
+        val notes =
+          updateState.release.notes.ifBlank { stringResource(R.string.update_no_notes) }
+        Text(
+          text = notes,
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 4,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+        when (status) {
+          is UpdateDownloadStatus.Downloading -> {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = stringResource(R.string.update_downloading),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+              )
+              Text(
+                text = stringResource(R.string.update_progress_percent, status.progressPercent),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+              )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            if (status.totalBytes > 0L) {
+              LinearProgressIndicator(
+                progress = { (status.progressPercent / 100f).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+              )
+            } else {
+              LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+              )
+            }
+          }
+          is UpdateDownloadStatus.Ready -> {
+            Text(
+              text = stringResource(R.string.update_ready),
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.primary,
+            )
+          }
+          is UpdateDownloadStatus.Failed -> {
+            Text(
+              text = stringResource(R.string.update_failed),
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.error,
+            )
+          }
+          UpdateDownloadStatus.Idle -> Unit
+        }
+      }
+    },
+    confirmButton = {
+      when (status) {
+        is UpdateDownloadStatus.Ready -> {
+          Button(
+            onClick = onInstall,
+            modifier = Modifier.height(48.dp).testTag("update_install_button"),
+          ) {
+            Text(text = stringResource(R.string.update_install))
+          }
+        }
+        is UpdateDownloadStatus.Failed -> {
+          Button(
+            onClick = onRetryDownload,
+            modifier = Modifier.height(48.dp).testTag("update_retry_button"),
+          ) {
+            Text(text = stringResource(R.string.update_retry_download))
+          }
+        }
+        else -> {
+          TextButton(
+            onClick = onOpenRelease,
+            modifier = Modifier.height(48.dp).testTag("update_open_release_button"),
+          ) {
+            Text(text = stringResource(R.string.update_open_release))
+          }
+        }
+      }
+    },
+    dismissButton = {
+      TextButton(
+        onClick = onDismiss,
+        modifier = Modifier.height(48.dp).testTag("update_later_button"),
+      ) {
+        Text(text = stringResource(R.string.update_later))
       }
     },
   )

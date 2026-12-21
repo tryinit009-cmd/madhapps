@@ -1,34 +1,39 @@
 package com.example
 
+import com.example.update.ApkAssetInfo
+import com.example.update.UpdateVersionParser
 import com.example.webview.BackAction
 import com.example.webview.BackPressController
 import com.example.webview.NavigationDecision
+import com.example.webview.ThemeColorContrast
 import com.example.webview.WebSecurityPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WebAppPolicyTest {
 
   @Test
-  fun `classifyUrl allows http and https links in webview`() {
+  fun `classifyUrl allows only https links and about blank inside webview`() {
     assertEquals(
       NavigationDecision.ALLOW_IN_WEBVIEW,
-      WebSecurityPolicy.classifyUrl("https://example.com/page"),
-    )
-    assertEquals(
-      NavigationDecision.ALLOW_IN_WEBVIEW,
-      WebSecurityPolicy.classifyUrl("http://example.com/page"),
+      WebSecurityPolicy.classifyUrl("https://madhapps.ai.studio"),
     )
     assertEquals(
       NavigationDecision.ALLOW_IN_WEBVIEW,
       WebSecurityPolicy.classifyUrl("https://other-domain.org/docs?q=test 1"),
     )
+    assertEquals(
+      NavigationDecision.ALLOW_IN_WEBVIEW,
+      WebSecurityPolicy.classifyUrl("about:blank"),
+    )
   }
 
   @Test
-  fun `classifyUrl routes tel mailto whatsapp and intent externally`() {
+  fun `classifyUrl routes tel mailto and whatsapp externally`() {
     assertEquals(
       NavigationDecision.OPEN_EXTERNAL_APP,
       WebSecurityPolicy.classifyUrl("tel:+6281234567890"),
@@ -43,20 +48,24 @@ class WebAppPolicyTest {
     )
     assertEquals(
       NavigationDecision.OPEN_EXTERNAL_APP,
-      WebSecurityPolicy.classifyUrl("intent://scan/#Intent;scheme=zxing;package=com.google.zxing.client.android;end"),
-    )
-    assertEquals(
-      NavigationDecision.OPEN_EXTERNAL_APP,
       WebSecurityPolicy.classifyUrl("https://wa.me/6281234567890"),
     )
     assertEquals(
       NavigationDecision.OPEN_EXTERNAL_APP,
       WebSecurityPolicy.classifyUrl("https://api.whatsapp.com/send?text=hi"),
     )
+    assertEquals(
+      NavigationDecision.OPEN_EXTERNAL_APP,
+      WebSecurityPolicy.classifyUrl("https://chat.whatsapp.com/invitecode"),
+    )
   }
 
   @Test
-  fun `classifyUrl blocks unsafe schemes`() {
+  fun `classifyUrl blocks non-https schemes`() {
+    assertEquals(
+      NavigationDecision.BLOCK_NON_HTTPS,
+      WebSecurityPolicy.classifyUrl("http://example.com"),
+    )
     assertEquals(
       NavigationDecision.BLOCK_NON_HTTPS,
       WebSecurityPolicy.classifyUrl("file:///etc/passwd"),
@@ -69,29 +78,58 @@ class WebAppPolicyTest {
 
   @Test
   fun `isHomeDomain grants permissions strictly to https home domain`() {
-    val home = "https://myapp.example.id/landing"
-    assertTrue(WebSecurityPolicy.isHomeDomain("https://myapp.example.id", home))
-    assertTrue(WebSecurityPolicy.isHomeDomain("https://MYAPP.EXAMPLE.ID/camera", home))
-    assertTrue(WebSecurityPolicy.isHomeDomain("https://myapp.example.id:443/loc", home))
-    assertFalse(WebSecurityPolicy.isHomeDomain("http://myapp.example.id", home))
-    assertFalse(WebSecurityPolicy.isHomeDomain("https://evil.myapp.example.id", home))
-    assertFalse(WebSecurityPolicy.isHomeDomain("https://myapp.example.id@evil.com", home))
+    val home = "https://madhapps.ai.studio"
+    assertTrue(WebSecurityPolicy.isHomeDomain("https://madhapps.ai.studio", home))
+    assertTrue(WebSecurityPolicy.isHomeDomain("https://MADHAPPS.AI.STUDIO/camera", home))
+    assertTrue(WebSecurityPolicy.isHomeDomain("https://madhapps.ai.studio:443/loc", home))
+    assertFalse(WebSecurityPolicy.isHomeDomain("http://madhapps.ai.studio", home))
+    assertFalse(WebSecurityPolicy.isHomeDomain("https://evil.madhapps.ai.studio", home))
+    assertFalse(WebSecurityPolicy.isHomeDomain("https://madhapps.ai.studio@evil.com", home))
     assertFalse(WebSecurityPolicy.isHomeDomain("https://other.com", home))
   }
 
   @Test
-  fun `isSecureOrigin allows any https domain and blocks non-https`() {
-    assertTrue(WebSecurityPolicy.isSecureOrigin("https://madhapps.ai.studio"))
-    assertTrue(WebSecurityPolicy.isSecureOrigin("https://sub.googleusercontent.com/"))
-    assertTrue(WebSecurityPolicy.isSecureOrigin("https://other-service.run.app:443"))
-    assertFalse(WebSecurityPolicy.isSecureOrigin("http://madhapps.ai.studio"))
-    assertFalse(WebSecurityPolicy.isSecureOrigin("file:///android_asset/index.html"))
-    assertFalse(WebSecurityPolicy.isSecureOrigin(null))
-    assertFalse(WebSecurityPolicy.isSecureOrigin(""))
+  fun `themeColorContrast parses css colors and chooses wcag contrasting foreground`() {
+    val darkTeal = ThemeColorContrast.parseCssColor("#0E6E66")
+    assertEquals(0xFF0E6E66.toInt(), darkTeal)
+    assertEquals(0xFFFFFFFF.toInt(), ThemeColorContrast.bestForegroundArgb(darkTeal!!))
+
+    val lightBg = ThemeColorContrast.parseCssColor("#f4f9f9")
+    assertEquals(0xFFF4F9F9.toInt(), lightBg)
+    assertEquals(0xFF101820.toInt(), ThemeColorContrast.bestForegroundArgb(lightBg!!))
+
+    val shortHex = ThemeColorContrast.parseCssColor("#000")
+    assertEquals(0xFF000000.toInt(), shortHex)
+
+    val rgb = ThemeColorContrast.parseCssColor("rgb(255, 255, 255)")
+    assertEquals(0xFFFFFFFF.toInt(), rgb)
+    assertEquals(0xFF101820.toInt(), ThemeColorContrast.bestForegroundArgb(rgb!!))
+
+    assertNull(ThemeColorContrast.parseCssColor("rgba(0, 0, 0, 0.2)"))
+    assertNull(ThemeColorContrast.parseCssColor("not-a-color"))
   }
 
   @Test
-  fun `backPressController always goes back while webview history exists`() {
+  fun `updateVersionParser compares semantic versions and prioritizes signed https apk`() {
+    assertTrue(UpdateVersionParser.compareSemver("v1.0.2", "1.0.1") > 0)
+    assertTrue(UpdateVersionParser.compareSemver("v1.2", "1.1.9") > 0)
+    assertEquals(0, UpdateVersionParser.compareSemver("v1.0.0", "1.0"))
+    assertTrue(UpdateVersionParser.compareSemver("v0.9.9", "1.0.0") < 0)
+
+    val selected =
+      UpdateVersionParser.selectBestApkAsset(
+        listOf(
+          ApkAssetInfo("app-unsigned.apk", "https://github.com/u/r/releases/app-unsigned.apk", 100L),
+          ApkAssetInfo("app-insecure.apk", "http://github.com/u/r/releases/app.apk", 100L),
+          ApkAssetInfo("MADHAPPS-v1.0.2.apk", "https://github.com/u/r/releases/MADHAPPS-v1.0.2.apk", 200L),
+        )
+      )
+    assertNotNull(selected)
+    assertEquals("MADHAPPS-v1.0.2.apk", selected?.name)
+  }
+
+  @Test
+  fun `backPressController navigates back while history exists then exits on double press`() {
     var nowMs = 1_000L
     val controller = BackPressController(exitWindowMs = 2_000L, clock = { nowMs })
 
@@ -102,19 +140,8 @@ class WebAppPolicyTest {
 
     nowMs = 2_000L
     assertEquals(BackAction.ShowExitPrompt, controller.onBackPressed(canGoBack = false))
-  }
 
-  @Test
-  fun `backPressController prompts on root then exits within 2 seconds or resets after 2 seconds`() {
-    var nowMs = 1_000L
-    val controller = BackPressController(exitWindowMs = 2_000L, clock = { nowMs })
-
-    assertEquals(BackAction.ShowExitPrompt, controller.onBackPressed(canGoBack = false))
-
-    nowMs = 3_500L
-    assertEquals(BackAction.ShowExitPrompt, controller.onBackPressed(canGoBack = false))
-
-    nowMs = 4_800L
+    nowMs = 3_200L
     assertEquals(BackAction.ExitApp, controller.onBackPressed(canGoBack = false))
   }
 }

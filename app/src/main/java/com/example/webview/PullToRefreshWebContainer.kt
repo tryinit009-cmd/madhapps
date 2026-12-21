@@ -11,19 +11,28 @@ import android.widget.FrameLayout
 import kotlin.math.abs
 
 /**
- * WebView yang melacak apakah posisi scroll halaman DAN seluruh elemen scrollable di bawah sentuhan
- * benar-benar berada di paling atas, sehingga pull-to-refresh tidak mengganggu scroll internal.
+ * WebView ringan dengan default LAYER_TYPE_NONE yang menyediakan JS bridge untuk:
+ * 1. Deteksi batas scroll agar pull-to-refresh tidak mengganggu scroll internal / canvas / range.
+ * 2. Pengamatan `<meta name="theme-color">` dengan debounce 150ms.
+ * 3. Unduhan `blob:https://`.
  */
 class AppWebView(context: Context) : WebView(context) {
   @Volatile private var jsAllowsPullToRefresh: Boolean = true
   var onBlobDataReady: ((dataUrl: String, fileName: String, mimeType: String) -> Unit)? = null
   var onBlobDownloadFailed: (() -> Unit)? = null
+  var onThemeColorDetected: ((colorArgb: Int?) -> Unit)? = null
 
   private val scrollBridge =
     object {
       @JavascriptInterface
       fun setCanPullToRefresh(canPull: Boolean) {
         jsAllowsPullToRefresh = canPull
+      }
+
+      @JavascriptInterface
+      fun onThemeColorChanged(cssColor: String?) {
+        val parsed = ThemeColorContrast.parseCssColor(cssColor)
+        post { onThemeColorDetected?.invoke(parsed) }
       }
 
       @JavascriptInterface
@@ -49,8 +58,12 @@ class AppWebView(context: Context) : WebView(context) {
     return scrollY == 0 && !canScrollVertically(-1) && jsAllowsPullToRefresh
   }
 
-  fun installScrollBoundaryDetector() {
-    evaluateJavascript(SCROLL_BOUNDARY_DETECTOR_JS, null)
+  fun installPageObservers() {
+    evaluateJavascript(PAGE_OBSERVERS_JS, null)
+  }
+
+  fun refreshThemeColorNow() {
+    evaluateJavascript(READ_THEME_COLOR_JS, null)
   }
 
   fun downloadHttpsBlob(blobUrl: String, suggestedFileName: String, mimeType: String) {
@@ -96,45 +109,116 @@ class AppWebView(context: Context) : WebView(context) {
   companion object {
     private const val BRIDGE_NAME = "__AppScrollBridge"
 
-    private val SCROLL_BOUNDARY_DETECTOR_JS =
+    private val READ_THEME_COLOR_JS =
       """
       (function() {
-        if (window.__appScrollDetectorInstalled) return;
-        window.__appScrollDetectorInstalled = true;
-        function checkCanPull(target) {
-          if ((window.scrollY || window.pageYOffset || 0) > 0) return false;
-          if (document.documentElement && document.documentElement.scrollTop > 0) return false;
-          if (document.body && document.body.scrollTop > 0) return false;
-          var el = target;
-          while (el && el !== document && el !== document.documentElement && el !== document.body) {
-            if (el.nodeType === 1) {
-              var style = window.getComputedStyle ? window.getComputedStyle(el) : null;
-              if (style) {
-                if (style.touchAction === 'none' || style.touchAction === 'pan-x') return false;
-                var overflowY = style.overflowY;
-                if ((overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') &&
-                    el.scrollHeight > el.clientHeight && el.scrollTop > 0) {
+        try {
+          if (!window.$BRIDGE_NAME || !window.$BRIDGE_NAME.onThemeColorChanged) return;
+          var metas = document.querySelectorAll('meta[name="theme-color"]');
+          var chosen = '';
+          var isDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          for (var i = 0; i < metas.length; i++) {
+            var m = metas[i];
+            var media = m.getAttribute('media');
+            var content = m.getAttribute('content') || '';
+            if (!content) continue;
+            if (!media || (window.matchMedia && window.matchMedia(media).matches)) {
+              chosen = content;
+              if (media) break;
+            }
+          }
+          if (!chosen && isDark) chosen = '';
+          window.$BRIDGE_NAME.onThemeColorChanged(chosen);
+        } catch (_) {}
+      })();
+      """
+        .trimIndent()
+
+    private val PAGE_OBSERVERS_JS =
+      """
+      (function() {
+        if (!window.__appScrollDetectorInstalled) {
+          window.__appScrollDetectorInstalled = true;
+          function checkCanPull(target) {
+            if ((window.scrollY || window.pageYOffset || 0) > 0) return false;
+            if (document.documentElement && document.documentElement.scrollTop > 0) return false;
+            if (document.body && document.body.scrollTop > 0) return false;
+            var el = target;
+            while (el && el !== document && el !== document.documentElement && el !== document.body) {
+              if (el.nodeType === 1) {
+                var style = window.getComputedStyle ? window.getComputedStyle(el) : null;
+                if (style) {
+                  if (style.touchAction === 'none' || style.touchAction === 'pan-x') return false;
+                  var overflowY = style.overflowY;
+                  if ((overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') &&
+                      el.scrollHeight > el.clientHeight && el.scrollTop > 0) {
+                    return false;
+                  }
+                } else if (el.scrollTop > 0) {
                   return false;
                 }
-              } else if (el.scrollTop > 0) {
-                return false;
+                if (el.tagName === 'CANVAS' || (el.tagName === 'INPUT' && el.type === 'range')) {
+                  return false;
+                }
               }
-              if (el.tagName === 'CANVAS' || (el.tagName === 'INPUT' && el.type === 'range')) {
-                return false;
-              }
+              el = el.parentElement;
             }
-            el = el.parentElement;
+            return true;
           }
-          return true;
+          document.addEventListener('touchstart', function(e) {
+            try {
+              var canPull = checkCanPull(e.target);
+              if (window.$BRIDGE_NAME && window.$BRIDGE_NAME.setCanPullToRefresh) {
+                window.$BRIDGE_NAME.setCanPullToRefresh(canPull);
+              }
+            } catch (_) {}
+          }, { passive: true, capture: true });
         }
-        document.addEventListener('touchstart', function(e) {
-          try {
-            var canPull = checkCanPull(e.target);
-            if (window.$BRIDGE_NAME && window.$BRIDGE_NAME.setCanPullToRefresh) {
-              window.$BRIDGE_NAME.setCanPullToRefresh(canPull);
-            }
-          } catch (_) {}
-        }, { passive: true, capture: true });
+
+        if (!window.__appThemeColorObserverInstalled) {
+          window.__appThemeColorObserverInstalled = true;
+          var timer = null;
+          var lastSent = null;
+          function reportThemeColor() {
+            try {
+              if (!window.$BRIDGE_NAME || !window.$BRIDGE_NAME.onThemeColorChanged) return;
+              var metas = document.querySelectorAll('meta[name="theme-color"]');
+              var chosen = '';
+              for (var i = 0; i < metas.length; i++) {
+                var m = metas[i];
+                var media = m.getAttribute('media');
+                var content = m.getAttribute('content') || '';
+                if (!content) continue;
+                if (!media || (window.matchMedia && window.matchMedia(media).matches)) {
+                  chosen = content;
+                  if (media) break;
+                }
+              }
+              if (chosen !== lastSent) {
+                lastSent = chosen;
+                window.$BRIDGE_NAME.onThemeColorChanged(chosen);
+              }
+            } catch (_) {}
+          }
+          function scheduleReport() {
+            if (timer !== null) clearTimeout(timer);
+            timer = setTimeout(reportThemeColor, 150);
+          }
+          reportThemeColor();
+          if (window.MutationObserver && document.head) {
+            var observer = new MutationObserver(scheduleReport);
+            observer.observe(document.head, {
+              childList: true,
+              subtree: true,
+              attributes: true,
+              attributeFilter: ['content', 'media', 'name']
+            });
+          }
+          if (window.matchMedia) {
+            var mq = window.matchMedia('(prefers-color-scheme: dark)');
+            if (mq.addEventListener) mq.addEventListener('change', scheduleReport);
+          }
+        }
       })();
       """
         .trimIndent()
@@ -159,6 +243,7 @@ class PullToRefreshWebContainer(
 
   var isPullEnabled: Boolean = true
   var isRefreshing: Boolean = false
+  var onPanelTouched: (() -> Unit)? = null
 
   private var startX = 0f
   private var startY = 0f
@@ -175,6 +260,9 @@ class PullToRefreshWebContainer(
   }
 
   override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+    if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+      onPanelTouched?.invoke()
+    }
     if (!isPullEnabled || isRefreshing) {
       return false
     }

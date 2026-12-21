@@ -6,7 +6,7 @@
     <string name="error_default_message">Periksa koneksi internet Anda lalu coba muat ulang halaman.</string>
     <string name="error_renderer_crashed">Tampilan halaman berhenti merespons karena keterbatasan memori atau grafis perangkat. Tekan Coba lagi untuk memuat ulang.</string>
     <string name="error_ssl_message">Sertifikat keamanan SSL situs ini tidak valid. Koneksi dibatalkan demi keamanan Anda.</string>
-    <string name="error_https_only">Hanya tautan HTTP atau HTTPS yang diizinkan.</string>
+    <string name="error_https_only">Hanya tautan HTTPS yang diizinkan.</string>
     <string name="retry">Coba lagi</string>
     <string name="loading_app">Memuat MADHAPPS…</string>
     <string name="splash_domain">madhapps.ai.studio</string>
@@ -16,7 +16,12 @@
     <string name="nav_forward">Forward</string>
     <string name="nav_home">Home</string>
     <string name="nav_refresh">Refresh</string>
+    <string name="nav_split_open">Split Screen</string>
+    <string name="nav_split_close">Tutup Split</string>
     <string name="nav_exit">Exit</string>
+    <string name="split_divider_description">Geser untuk mengatur proporsi panel</string>
+    <string name="panel_primary_label">Panel 1</string>
+    <string name="panel_secondary_label">Panel 2</string>
     <string name="exit_dialog_title">Keluar Aplikasi?</string>
     <string name="exit_dialog_message">Apakah Anda yakin ingin menutup aplikasi ini?</string>
     <string name="exit_confirm">Keluar</string>
@@ -27,4 +32,15 @@
     <string name="pull_to_refresh">Tarik untuk memuat ulang</string>
     <string name="release_to_refresh">Lepas untuk memuat ulang</string>
     <string name="refreshing">Memuat ulang…</string>
+    <string name="update_title">Update Tersedia (%1$s)</string>
+    <string name="update_downloading">Mengunduh pembaruan di latar belakang…</string>
+    <string name="update_ready">Pembaruan selesai diunduh dan siap dipasang.</string>
+    <string name="update_failed">Gagal mengunduh pembaruan. Anda dapat membuka halaman rilis di browser.</string>
+    <string name="update_install">Pasang Update</string>
+    <string name="update_open_release">Buka Rilis</string>
+    <string name="update_later">Nanti</string>
+    <string name="update_retry_download">Unduh Ulang</string>
+    <string name="update_progress_percent">%1$d%%</string>
+    <string name="update_no_notes">Versi terbaru MADHAPPS siap digunakan.</string>
+    <string name="permission_denied_notice">Izin diperlukan untuk fitur ini pada halaman utama.</string>
 </resources>

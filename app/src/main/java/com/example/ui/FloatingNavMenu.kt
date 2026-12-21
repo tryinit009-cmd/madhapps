@@ -1,6 +1,7 @@
 package com.example.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -21,7 +22,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,8 +33,10 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloseFullscreen
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Splitscreen
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -51,43 +53,65 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.R
-import kotlin.math.roundToInt
+import com.example.webview.ThemeColorContrast
 
 /**
- * Tombol mengambang kecil yang dapat digeser bebas di dalam area aman layar, dan membuka 5 tombol:
- * Back, Forward, Home, Refresh, Exit. Menutup otomatis saat tombol dipilih.
+ * Tombol mengambang bundar tanpa outline/border yang dapat digeser bebas ke seluruh tepi layar.
+ * Warna latar mengikuti `<meta name="theme-color">` halaman aktif dengan kontras ikon WCAG,
+ * menggunakan `graphicsLayer` untuk animasi GPU yang halus.
  */
 @Composable
 fun FloatingNavOverlay(
   isExpanded: Boolean,
+  isSplitScreen: Boolean,
   canGoBack: Boolean,
   canGoForward: Boolean,
+  dynamicAccentArgb: Int?,
   onToggleMenu: () -> Unit,
   onCloseMenu: () -> Unit,
   onBack: () -> Unit,
   onForward: () -> Unit,
   onHome: () -> Unit,
   onRefresh: () -> Unit,
+  onToggleSplitScreen: () -> Unit,
   onExit: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val fallbackPrimary = MaterialTheme.colorScheme.primary
+  val targetBgColor = remember(dynamicAccentArgb, fallbackPrimary) {
+    if (dynamicAccentArgb != null) Color(dynamicAccentArgb) else fallbackPrimary
+  }
+  val targetIconColor = remember(targetBgColor) {
+    Color(ThemeColorContrast.bestForegroundArgb(targetBgColor.toArgb()))
+  }
+  val buttonColor by animateColorAsState(
+    targetValue = targetBgColor,
+    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+    label = "FloatingButtonColor",
+  )
+  val iconColor by animateColorAsState(
+    targetValue = targetIconColor,
+    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+    label = "FloatingButtonIconColor",
+  )
+
   BoxWithConstraints(modifier = modifier.fillMaxSize()) {
     val density = LocalDensity.current
     val buttonSizeDp = 48.dp
     val marginDp = 14.dp
-    val menuWidthDp = 176.dp
-    val estimatedMenuHeightDp = 258.dp
+    val menuWidthDp = 192.dp
+    val estimatedMenuHeightDp = 308.dp
     val gapDp = 10.dp
 
     val buttonSizePx = with(density) { buttonSizeDp.toPx() }
@@ -106,9 +130,10 @@ fun FloatingNavOverlay(
 
     var initialized by remember { mutableStateOf(false) }
     var offsetX by remember { mutableFloatStateOf(maxX) }
-    var offsetY by remember { mutableFloatStateOf((maxY - with(density) { 12.dp.toPx() }).coerceIn(minY, maxY)) }
+    var offsetY by remember {
+      mutableFloatStateOf((maxY - with(density) { 12.dp.toPx() }).coerceIn(minY, maxY))
+    }
 
-    // Pastikan tombol tidak pernah keluar layar saat ukuran kontainer berubah (rotasi / keyboard)
     LaunchedEffect(maxX, maxY) {
       if (!initialized && maxWidthPx > 0f && maxHeightPx > 0f) {
         offsetX = maxX
@@ -120,7 +145,6 @@ fun FloatingNavOverlay(
       }
     }
 
-    // Scrim transparan untuk menutup menu saat area luar disentuh
     if (isExpanded) {
       Box(
         modifier =
@@ -134,7 +158,6 @@ fun FloatingNavOverlay(
       )
     }
 
-    // Hitung posisi kartu menu agar selalu masuk di dalam batas layar
     val isRightHalf = offsetX + buttonSizePx / 2f > maxWidthPx / 2f
     val isBottomHalf = offsetY + buttonSizePx / 2f > maxHeightPx / 2f
 
@@ -168,20 +191,28 @@ fun FloatingNavOverlay(
           scaleIn(
             initialScale = 0.86f,
             transformOrigin = transformOrigin,
-            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+            animationSpec =
+              spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium,
+              ),
           ),
       exit =
         fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
           scaleOut(targetScale = 0.86f, transformOrigin = transformOrigin),
-      modifier = Modifier.offset { IntOffset(menuX.roundToInt(), menuY.roundToInt()) },
+      modifier =
+        Modifier.graphicsLayer {
+          translationX = menuX
+          translationY = menuY
+        },
     ) {
       Surface(
-        modifier = Modifier.width(menuWidthDp),
+        modifier = Modifier.width(menuWidthDp).testTag("floating_nav_menu"),
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
         tonalElevation = 8.dp,
         shadowElevation = 12.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
       ) {
         Column(modifier = Modifier.padding(vertical = 6.dp)) {
           FloatingMenuActionRow(
@@ -224,6 +255,20 @@ fun FloatingNavOverlay(
               onRefresh()
             },
           )
+          FloatingMenuActionRow(
+            icon = if (isSplitScreen) Icons.Rounded.CloseFullscreen else Icons.Rounded.Splitscreen,
+            label =
+              stringResource(
+                if (isSplitScreen) R.string.nav_split_close else R.string.nav_split_open
+              ),
+            enabled = true,
+            tint = if (isSplitScreen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            testTag = "menu_split_button",
+            onClick = {
+              onCloseMenu()
+              onToggleSplitScreen()
+            },
+          )
           HorizontalDivider(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
@@ -250,13 +295,17 @@ fun FloatingNavOverlay(
         label = "FloatingMenuIconRotation",
       )
 
+    // Tombol bundar tanpa garis tepi/outline
     Surface(
       onClick = onToggleMenu,
       modifier =
         Modifier
-          .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
-          .size(buttonSizeDp)
+          .graphicsLayer {
+            translationX = offsetX
+            translationY = offsetY
+          }
           .minimumInteractiveComponentSize()
+          .size(buttonSizeDp)
           .testTag("floating_nav_button")
           .pointerInput(minX, minY, maxX, maxY) {
             detectDragGestures { change, dragAmount ->
@@ -266,17 +315,21 @@ fun FloatingNavOverlay(
             }
           },
       shape = CircleShape,
-      color = MaterialTheme.colorScheme.primary,
-      contentColor = MaterialTheme.colorScheme.onPrimary,
+      color = buttonColor,
+      contentColor = iconColor,
       shadowElevation = 8.dp,
-      tonalElevation = 4.dp,
-      border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.28f)),
+      tonalElevation = 0.dp,
+      border = null,
     ) {
       Box(contentAlignment = Alignment.Center) {
         Icon(
           imageVector = if (isExpanded) Icons.Rounded.Close else Icons.Rounded.Apps,
-          contentDescription = stringResource(if (isExpanded) R.string.menu_close else R.string.menu_open),
-          modifier = Modifier.size(22.dp).rotate(iconRotation),
+          contentDescription =
+            stringResource(if (isExpanded) R.string.menu_close else R.string.menu_open),
+          modifier =
+            Modifier
+              .size(22.dp)
+              .graphicsLayer { rotationZ = iconRotation },
         )
       }
     }

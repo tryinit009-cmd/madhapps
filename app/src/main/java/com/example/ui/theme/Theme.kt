@@ -12,10 +12,14 @@ private val DarkColorScheme =
     onPrimary = BrandOnPrimaryDark,
     primaryContainer = BrandPrimaryContainerDark,
     onPrimaryContainer = BrandOnPrimaryContainerDark,
-    secondary = BrandSecondary,
-    onSecondary = BrandOnSecondary,
-    tertiary = BrandTertiary,
-    onTertiary = BrandOnTertiary,
+    secondary = BrandSecondaryDark,
+    onSecondary = BrandOnSecondaryDark,
+    secondaryContainer = BrandSecondaryContainerDark,
+    onSecondaryContainer = BrandOnSecondaryContainerDark,
+    tertiary = BrandTertiaryDark,
+    onTertiary = BrandOnTertiaryDark,
+    tertiaryContainer = BrandTertiaryContainerDark,
+    onTertiaryContainer = BrandOnTertiaryContainerDark,
     background = BrandBackgroundDark,
     onBackground = BrandOnSurfaceDark,
     surface = BrandSurfaceDark,
@@ -47,7 +51,7 @@ private val LightColorScheme =
   )
 
 @Composable
-fun WebAppTheme(
+fun MadhappsTheme(
   darkTheme: Boolean = isSystemInDarkTheme(),
   content: @Composable () -> Unit,
 ) {

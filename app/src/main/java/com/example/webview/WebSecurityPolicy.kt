@@ -39,7 +39,6 @@ object WebSecurityPolicy {
     val colonIndex = trimmed.indexOf(':')
     if (colonIndex <= 0) return null
 
-    // Skema tidak boleh mengandung '/', '?', atau '#' sebelum ':'
     val schemePart = trimmed.substring(0, colonIndex)
     if (schemePart.any { it == '/' || it == '?' || it == '#' || it.isWhitespace() }) {
       return null
@@ -52,7 +51,10 @@ object WebSecurityPolicy {
     }
 
     val afterSlashes = afterColon.substring(2)
-    val authorityEnd = afterSlashes.indexOfAny(charArrayOf('/', '?', '#')).let { if (it == -1) afterSlashes.length else it }
+    val authorityEnd =
+      afterSlashes.indexOfAny(charArrayOf('/', '?', '#')).let {
+        if (it == -1) afterSlashes.length else it
+      }
     val authority = afterSlashes.substring(0, authorityEnd)
     val hostPort = authority.substringAfterLast('@')
     if (hostPort.isEmpty()) {
@@ -83,12 +85,14 @@ object WebSecurityPolicy {
 
   fun classifyUrl(url: String?): NavigationDecision {
     if (url.isNullOrBlank()) return NavigationDecision.BLOCK_NON_HTTPS
-    if (url.trim().equals("about:blank", ignoreCase = true)) return NavigationDecision.ALLOW_IN_WEBVIEW
+    if (url.trim().equals("about:blank", ignoreCase = true)) {
+      return NavigationDecision.ALLOW_IN_WEBVIEW
+    }
 
     val parsed = parseUrlParts(url) ?: return NavigationDecision.BLOCK_NON_HTTPS
     return when (parsed.scheme) {
-      "tel", "mailto", "whatsapp", "intent" -> NavigationDecision.OPEN_EXTERNAL_APP
-      "http", "https" -> {
+      "tel", "mailto", "whatsapp" -> NavigationDecision.OPEN_EXTERNAL_APP
+      "https" -> {
         if (parsed.host != null && parsed.host in whatsAppHosts) {
           NavigationDecision.OPEN_EXTERNAL_APP
         } else {
@@ -114,45 +118,15 @@ object WebSecurityPolicy {
     return targetPort == homePort
   }
 
-  fun isSecureOrigin(originOrUrl: String?): Boolean {
-    if (originOrUrl.isNullOrBlank()) return false
-    val parsed = parseUrlParts(originOrUrl) ?: return false
+  fun isHttpsUrl(url: String?): Boolean {
+    if (url.isNullOrBlank()) return false
+    val parsed = parseUrlParts(url) ?: return false
     return parsed.scheme == "https" && !parsed.host.isNullOrBlank()
   }
 
   fun openExternalUri(context: Context, uriString: String): Boolean {
     val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return false
     val scheme = uri.scheme?.lowercase()
-
-    if (scheme == "intent") {
-      return try {
-        val parsedIntent =
-          Intent.parseUri(uriString, Intent.URI_INTENT_SCHEME).apply {
-            addCategory(Intent.CATEGORY_BROWSABLE)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            component = null
-            selector = null
-          }
-        try {
-          context.startActivity(parsedIntent)
-          true
-        } catch (_: ActivityNotFoundException) {
-          val fallbackUrl = parsedIntent.getStringExtra("browser_fallback_url")
-          if (
-            !fallbackUrl.isNullOrBlank() &&
-              (fallbackUrl.startsWith("https://", ignoreCase = true) ||
-                fallbackUrl.startsWith("http://", ignoreCase = true))
-          ) {
-            openExternalUri(context, fallbackUrl)
-          } else {
-            false
-          }
-        }
-      } catch (_: Exception) {
-        false
-      }
-    }
-
     val intent =
       when (scheme) {
         "tel" -> Intent(Intent.ACTION_DIAL, uri)
@@ -166,8 +140,6 @@ object WebSecurityPolicy {
     } catch (_: ActivityNotFoundException) {
       false
     } catch (_: SecurityException) {
-      false
-    } catch (_: Exception) {
       false
     }
   }

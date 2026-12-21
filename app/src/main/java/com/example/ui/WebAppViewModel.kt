@@ -1,14 +1,27 @@
 package com.example.ui
 
-import androidx.lifecycle.ViewModel
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.AppConfig
+import com.example.BuildConfig
+import com.example.update.ApkDownloadManager
+import com.example.update.GitHubReleaseClient
+import com.example.update.UpdateDialogState
+import com.example.update.UpdateDownloadStatus
+import com.example.update.UpdateVersionParser
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+enum class PanelId {
+  PRIMARY,
+  SECONDARY,
+}
 
 data class WebErrorState(
   val isSslError: Boolean,
@@ -17,28 +30,64 @@ data class WebErrorState(
   val requiresWebViewRecreate: Boolean = false,
 )
 
-data class WebUiState(
-  val isSplashVisible: Boolean = true,
-  val isLoading: Boolean = true,
-  val progress: Int = 0,
-  val canGoBack: Boolean = false,
-  val canGoForward: Boolean = false,
+data class PullIndicatorState(
   val isPullRefreshing: Boolean = false,
   val pullOffsetPx: Float = 0f,
   val pullThresholdPx: Float = 1f,
-  val errorState: WebErrorState? = null,
-  val isMenuExpanded: Boolean = false,
-  val showExitDialog: Boolean = false,
-  val webViewSessionKey: Int = 0,
 ) {
   val pullFraction: Float
     get() = (pullOffsetPx / pullThresholdPx.coerceAtLeast(1f)).coerceIn(0f, 1.3f)
 }
 
-class WebAppViewModel : ViewModel() {
+data class PanelState(
+  val isLoading: Boolean = true,
+  val canGoBack: Boolean = false,
+  val canGoForward: Boolean = false,
+  val errorState: WebErrorState? = null,
+  val webViewSessionKey: Int = 0,
+  val lastUrl: String = AppConfig.HOME_URL,
+)
+
+data class WebUiState(
+  val isSplashVisible: Boolean = true,
+  val isSplitScreen: Boolean = false,
+  val activePanel: PanelId = PanelId.PRIMARY,
+  val splitRatio: Float = 0.5f,
+  val primaryPanel: PanelState = PanelState(),
+  val secondaryPanel: PanelState = PanelState(),
+  val isMenuExpanded: Boolean = false,
+  val showExitDialog: Boolean = false,
+  val updateDialogState: UpdateDialogState? = null,
+) {
+  val activePanelState: PanelState
+    get() = if (isSplitScreen && activePanel == PanelId.SECONDARY) secondaryPanel else primaryPanel
+}
+
+class WebAppViewModel(application: Application) : AndroidViewModel(application) {
   private val _uiState = MutableStateFlow(WebUiState())
   val uiState: StateFlow<WebUiState> = _uiState.asStateFlow()
 
+  // Flow berfrekuensi tinggi dipisah per panel agar tidak memicu recomposition seluruh layar
+  private val _primaryProgress = MutableStateFlow(0)
+  val primaryProgress: StateFlow<Int> = _primaryProgress.asStateFlow()
+
+  private val _secondaryProgress = MutableStateFlow(0)
+  val secondaryProgress: StateFlow<Int> = _secondaryProgress.asStateFlow()
+
+  private val _primaryPullState = MutableStateFlow(PullIndicatorState())
+  val primaryPullState: StateFlow<PullIndicatorState> = _primaryPullState.asStateFlow()
+
+  private val _secondaryPullState = MutableStateFlow(PullIndicatorState())
+  val secondaryPullState: StateFlow<PullIndicatorState> = _secondaryPullState.asStateFlow()
+
+  private val _primaryThemeColor = MutableStateFlow<Int?>(null)
+  val primaryThemeColor: StateFlow<Int?> = _primaryThemeColor.asStateFlow()
+
+  private val _secondaryThemeColor = MutableStateFlow<Int?>(null)
+  val secondaryThemeColor: StateFlow<Int?> = _secondaryThemeColor.asStateFlow()
+
+  private val apkDownloadManager = ApkDownloadManager(application.applicationContext)
+  private var updatePollJob: Job? = null
   private var minSplashElapsed = false
   private var firstLoadSettled = false
 
@@ -53,7 +102,26 @@ class WebAppViewModel : ViewModel() {
       firstLoadSettled = true
       tryDismissSplash()
     }
+    checkForUpdatesInBackground()
   }
+
+  fun progressFlow(panelId: PanelId): StateFlow<Int> =
+    if (panelId == PanelId.PRIMARY) primaryProgress else secondaryProgress
+
+  fun pullStateFlow(panelId: PanelId): StateFlow<PullIndicatorState> =
+    if (panelId == PanelId.PRIMARY) primaryPullState else secondaryPullState
+
+  fun themeColorFlow(panelId: PanelId): StateFlow<Int?> =
+    if (panelId == PanelId.PRIMARY) primaryThemeColor else secondaryThemeColor
+
+  private fun progressMutable(panelId: PanelId) =
+    if (panelId == PanelId.PRIMARY) _primaryProgress else _secondaryProgress
+
+  private fun pullMutable(panelId: PanelId) =
+    if (panelId == PanelId.PRIMARY) _primaryPullState else _secondaryPullState
+
+  private fun themeColorMutable(panelId: PanelId) =
+    if (panelId == PanelId.PRIMARY) _primaryThemeColor else _secondaryThemeColor
 
   private fun tryDismissSplash() {
     if (minSplashElapsed && firstLoadSettled) {
@@ -61,50 +129,114 @@ class WebAppViewModel : ViewModel() {
     }
   }
 
-  fun onPageStarted(canGoBack: Boolean, canGoForward: Boolean) {
-    _uiState.update {
-      it.copy(
+  private fun updatePanel(panelId: PanelId, transform: (PanelState) -> PanelState) {
+    _uiState.update { state ->
+      if (panelId == PanelId.PRIMARY) {
+        state.copy(primaryPanel = transform(state.primaryPanel))
+      } else {
+        state.copy(secondaryPanel = transform(state.secondaryPanel))
+      }
+    }
+  }
+
+  fun setActivePanel(panelId: PanelId) {
+    if (panelId == PanelId.SECONDARY && !_uiState.value.isSplitScreen) return
+    if (_uiState.value.activePanel != panelId) {
+      _uiState.update { it.copy(activePanel = panelId) }
+    }
+  }
+
+  fun toggleSplitScreen() {
+    _uiState.update { state ->
+      if (state.isSplitScreen) {
+        _secondaryProgress.value = 0
+        _secondaryPullState.value = PullIndicatorState()
+        _secondaryThemeColor.value = null
+        state.copy(
+          isSplitScreen = false,
+          activePanel = PanelId.PRIMARY,
+          isMenuExpanded = false,
+        )
+      } else {
+        val nextKey = state.secondaryPanel.webViewSessionKey + 1
+        _secondaryProgress.value = 10
+        _secondaryPullState.value = PullIndicatorState()
+        _secondaryThemeColor.value = null
+        state.copy(
+          isSplitScreen = true,
+          activePanel = PanelId.SECONDARY,
+          isMenuExpanded = false,
+          secondaryPanel =
+            PanelState(
+              isLoading = true,
+              webViewSessionKey = nextKey,
+              lastUrl = AppConfig.HOME_URL,
+            ),
+        )
+      }
+    }
+  }
+
+  fun updateSplitRatio(newRatio: Float) {
+    val clamped = newRatio.coerceIn(0.25f, 0.75f)
+    _uiState.update { it.copy(splitRatio = clamped) }
+  }
+
+  fun onThemeColorChanged(panelId: PanelId, argb: Int?) {
+    themeColorMutable(panelId).value = argb
+  }
+
+  fun onPageStarted(panelId: PanelId, url: String?, canGoBack: Boolean, canGoForward: Boolean) {
+    updatePanel(panelId) { panel ->
+      val nextUrl =
+        if (!url.isNullOrBlank() && url.startsWith("https://", ignoreCase = true)) url
+        else panel.lastUrl
+      panel.copy(
         isLoading = true,
         errorState = null,
         canGoBack = canGoBack,
         canGoForward = canGoForward,
+        lastUrl = nextUrl,
       )
     }
   }
 
-  fun onProgressChanged(newProgress: Int) {
-    _uiState.update { state ->
-      val finished = newProgress >= 100
-      if (finished) {
+  fun onProgressChanged(panelId: PanelId, newProgress: Int) {
+    val clamped = newProgress.coerceIn(0, 100)
+    progressMutable(panelId).value = clamped
+    val finished = clamped >= 100
+    if (finished) {
+      if (panelId == PanelId.PRIMARY) {
         firstLoadSettled = true
       }
-      state.copy(
-        progress = newProgress.coerceIn(0, 100),
-        isLoading = !finished,
-        isPullRefreshing = if (finished) false else state.isPullRefreshing,
-      )
+      pullMutable(panelId).update { it.copy(isPullRefreshing = false) }
     }
-    if (newProgress >= 100) {
+    updatePanel(panelId) { it.copy(isLoading = !finished) }
+    if (finished && panelId == PanelId.PRIMARY) {
       tryDismissSplash()
     }
   }
 
-  fun onPageFinished(canGoBack: Boolean, canGoForward: Boolean) {
-    firstLoadSettled = true
-    _uiState.update {
+  fun onPageFinished(panelId: PanelId, canGoBack: Boolean, canGoForward: Boolean) {
+    if (panelId == PanelId.PRIMARY) {
+      firstLoadSettled = true
+    }
+    progressMutable(panelId).value = 100
+    pullMutable(panelId).update { it.copy(isPullRefreshing = false) }
+    updatePanel(panelId) {
       it.copy(
         isLoading = false,
-        progress = 100,
-        isPullRefreshing = false,
         canGoBack = canGoBack,
         canGoForward = canGoForward,
       )
     }
-    tryDismissSplash()
+    if (panelId == PanelId.PRIMARY) {
+      tryDismissSplash()
+    }
   }
 
-  fun onNavigationHistoryChanged(canGoBack: Boolean, canGoForward: Boolean) {
-    _uiState.update {
+  fun onNavigationHistoryChanged(panelId: PanelId, canGoBack: Boolean, canGoForward: Boolean) {
+    updatePanel(panelId) {
       it.copy(
         canGoBack = canGoBack,
         canGoForward = canGoForward,
@@ -112,12 +244,14 @@ class WebAppViewModel : ViewModel() {
     }
   }
 
-  fun onErrorReceived(isSslError: Boolean, message: String?, failingUrl: String) {
-    firstLoadSettled = true
-    _uiState.update {
+  fun onErrorReceived(panelId: PanelId, isSslError: Boolean, message: String?, failingUrl: String) {
+    if (panelId == PanelId.PRIMARY) {
+      firstLoadSettled = true
+    }
+    pullMutable(panelId).update { it.copy(isPullRefreshing = false) }
+    updatePanel(panelId) {
       it.copy(
         isLoading = false,
-        isPullRefreshing = false,
         errorState =
           WebErrorState(
             isSslError = isSslError,
@@ -126,15 +260,19 @@ class WebAppViewModel : ViewModel() {
           ),
       )
     }
-    tryDismissSplash()
+    if (panelId == PanelId.PRIMARY) {
+      tryDismissSplash()
+    }
   }
 
-  fun onRendererCrashed(message: String, failingUrl: String) {
-    firstLoadSettled = true
-    _uiState.update {
+  fun onRendererCrashed(panelId: PanelId, message: String, failingUrl: String) {
+    if (panelId == PanelId.PRIMARY) {
+      firstLoadSettled = true
+    }
+    pullMutable(panelId).update { it.copy(isPullRefreshing = false) }
+    updatePanel(panelId) {
       it.copy(
         isLoading = false,
-        isPullRefreshing = false,
         canGoBack = false,
         canGoForward = false,
         errorState =
@@ -146,35 +284,37 @@ class WebAppViewModel : ViewModel() {
           ),
       )
     }
-    tryDismissSplash()
+    if (panelId == PanelId.PRIMARY) {
+      tryDismissSplash()
+    }
   }
 
-  fun recreateWebViewSession() {
-    _uiState.update {
+  fun recreateWebViewSession(panelId: PanelId) {
+    progressMutable(panelId).value = 10
+    pullMutable(panelId).value = PullIndicatorState()
+    updatePanel(panelId) {
       it.copy(
         webViewSessionKey = it.webViewSessionKey + 1,
         errorState = null,
         isLoading = true,
-        progress = 10,
-        isPullRefreshing = false,
         canGoBack = false,
         canGoForward = false,
       )
     }
   }
 
-  fun onRetryRequested() {
-    _uiState.update {
+  fun onRetryRequested(panelId: PanelId) {
+    progressMutable(panelId).value = 10
+    updatePanel(panelId) {
       it.copy(
         errorState = null,
         isLoading = true,
-        progress = 10,
       )
     }
   }
 
-  fun onPullOffsetChanged(pullPx: Float, thresholdPx: Float) {
-    _uiState.update {
+  fun onPullOffsetChanged(panelId: PanelId, pullPx: Float, thresholdPx: Float) {
+    pullMutable(panelId).update {
       it.copy(
         pullOffsetPx = pullPx,
         pullThresholdPx = thresholdPx,
@@ -182,14 +322,14 @@ class WebAppViewModel : ViewModel() {
     }
   }
 
-  fun onPullRefreshTriggered() {
-    _uiState.update {
+  fun onPullRefreshTriggered(panelId: PanelId) {
+    pullMutable(panelId).update {
       it.copy(
         isPullRefreshing = true,
         pullOffsetPx = 0f,
-        errorState = null,
       )
     }
+    updatePanel(panelId) { it.copy(errorState = null) }
   }
 
   fun toggleMenu() {
@@ -206,5 +346,78 @@ class WebAppViewModel : ViewModel() {
 
   fun dismissExitDialog() {
     _uiState.update { it.copy(showExitDialog = false) }
+  }
+
+  fun dismissUpdateDialog() {
+    _uiState.update { it.copy(updateDialogState = null) }
+  }
+
+  fun retryUpdateDownload() {
+    val current = _uiState.value.updateDialogState ?: return
+    val downloadId = apkDownloadManager.getOrEnqueueDownload(current.release, forceRestart = true)
+    if (downloadId != null) {
+      startPollingUpdateDownload(downloadId)
+    } else {
+      _uiState.update {
+        it.copy(updateDialogState = current.copy(status = UpdateDownloadStatus.Failed))
+      }
+    }
+  }
+
+  fun installReadyUpdate() {
+    val current = _uiState.value.updateDialogState ?: return
+    val ready = current.status as? UpdateDownloadStatus.Ready ?: return
+    apkDownloadManager.openInstallerOrFallback(ready.downloadId, current.release.htmlUrl)
+  }
+
+  fun openUpdateReleaseInBrowser() {
+    val current = _uiState.value.updateDialogState ?: return
+    apkDownloadManager.openInstallerOrFallback(-1L, current.release.htmlUrl)
+  }
+
+  private fun checkForUpdatesInBackground() {
+    viewModelScope.launch {
+      delay(1_800L)
+      val latest = GitHubReleaseClient.fetchLatestRelease() ?: return@launch
+      if (UpdateVersionParser.compareSemver(latest.tagName, BuildConfig.VERSION_NAME) <= 0) {
+        return@launch
+      }
+      val downloadId = apkDownloadManager.getOrEnqueueDownload(latest)
+      val initialStatus =
+        if (downloadId != null) {
+          apkDownloadManager.queryDownloadStatus(downloadId)
+        } else {
+          UpdateDownloadStatus.Failed
+        }
+      _uiState.update {
+        it.copy(updateDialogState = UpdateDialogState(release = latest, status = initialStatus))
+      }
+      if (downloadId != null && initialStatus is UpdateDownloadStatus.Downloading) {
+        startPollingUpdateDownload(downloadId)
+      }
+    }
+  }
+
+  private fun startPollingUpdateDownload(downloadId: Long) {
+    updatePollJob?.cancel()
+    updatePollJob =
+      viewModelScope.launch {
+        while (true) {
+          val status = apkDownloadManager.queryDownloadStatus(downloadId)
+          _uiState.update { state ->
+            val current = state.updateDialogState ?: return@update state
+            state.copy(updateDialogState = current.copy(status = status))
+          }
+          if (status is UpdateDownloadStatus.Ready || status is UpdateDownloadStatus.Failed) {
+            break
+          }
+          delay(450L)
+        }
+      }
+  }
+
+  override fun onCleared() {
+    updatePollJob?.cancel()
+    super.onCleared()
   }
 }
