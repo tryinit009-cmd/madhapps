@@ -2,6 +2,9 @@ name: Build & Release APK
 
 on:
   push:
+    branches:
+      - main
+      - master
     tags:
       - 'v*'
   workflow_dispatch:
@@ -11,6 +14,10 @@ on:
         required: false
         default: ''
         type: string
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
