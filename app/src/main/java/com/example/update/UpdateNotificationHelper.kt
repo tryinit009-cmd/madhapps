@@ -171,7 +171,7 @@ object UpdateNotificationHelper {
         .setPriority(NotificationCompat.PRIORITY_DEFAULT)
         .setCategory(NotificationCompat.CATEGORY_STATUS)
         .setContentIntent(installPendingIntent)
-        .addAction(0, context.getString(R.string.update_install), installPendingIntent)
+        .addAction(0, context.getString(R.string.update_action_install), installPendingIntent)
         .build()
 
     notifySafely(context, notification)
@@ -206,7 +206,6 @@ object UpdateNotificationHelper {
         .setAutoCancel(true)
         .setPriority(NotificationCompat.PRIORITY_DEFAULT)
         .setContentIntent(releasePendingIntent)
-        .addAction(0, context.getString(R.string.update_open_release), releasePendingIntent)
         .build()
 
     notifySafely(context, notification)

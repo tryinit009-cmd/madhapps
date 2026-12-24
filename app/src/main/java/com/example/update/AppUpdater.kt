@@ -55,7 +55,6 @@ sealed interface UpdateDownloadStatus {
 data class UpdateDialogState(
   val release: GitHubReleaseInfo,
   val status: UpdateDownloadStatus = UpdateDownloadStatus.Idle,
-  val isDialogVisible: Boolean = true,
 )
 
 /**
@@ -198,15 +197,46 @@ class ApkDownloadManager(private val context: Context) {
     prefs.edit().putString(KEY_AUTO_TRIGGERED_TAG, tagName).apply()
   }
 
+  fun getJustUpdatedVersion(): String? {
+    return prefs.getString(KEY_JUST_UPDATED_VERSION, null)?.takeIf { it.isNotBlank() }
+  }
+
+  fun clearJustUpdatedVersion() {
+    prefs.edit().remove(KEY_JUST_UPDATED_VERSION).apply()
+  }
+
+  /**
+   * Mengecek apakah unduhan untuk tag versi tertentu sudah ada (sedang berjalan atau selesai)
+   * tanpa memulai unduhan baru.
+   */
+  fun findExistingDownloadForTag(tagName: String): Pair<Long, UpdateDownloadStatus>? {
+    val savedTag = prefs.getString(KEY_PENDING_TAG, null)
+    val savedId = prefs.getLong(KEY_PENDING_DOWNLOAD_ID, -1L)
+    if (savedTag != tagName || savedId <= 0L) return null
+    val status = queryDownloadStatus(savedId)
+    return if (status is UpdateDownloadStatus.Downloading || status is UpdateDownloadStatus.Ready) {
+      savedId to status
+    } else {
+      null
+    }
+  }
+
   /**
    * Menghapus file APK hasil unduhan dari DownloadManager beserta notifikasinya begitu versi baru
-   * sudah terpasang. Tidak menghapus APK jika pembaruan belum terpasang (mis. user batal install).
+   * sudah terpasang, lalu menyimpan penanda versi agar pop-up "Update Selesai" tampil sekali.
    */
   fun cleanupInstalledUpdateApkIfNeeded(
     currentVersion: String,
     forceCleanup: Boolean = false,
   ): Boolean {
-    val pending = getSavedPendingUpdate() ?: return false
+    val pending = getSavedPendingUpdate()
+    val installedLabel = formatVersionTag(currentVersion)
+    if (pending == null) {
+      if (!forceCleanup) return false
+      UpdateNotificationHelper.cancel(context)
+      prefs.edit().putString(KEY_JUST_UPDATED_VERSION, installedLabel).apply()
+      return true
+    }
     val alreadyInstalled =
       forceCleanup || UpdateVersionParser.compareSemver(pending.tagName, currentVersion) <= 0
     if (!alreadyInstalled) return false
@@ -225,6 +255,7 @@ class ApkDownloadManager(private val context: Context) {
       .remove(KEY_PENDING_NOTES)
       .remove(KEY_PENDING_HTML_URL)
       .remove(KEY_AUTO_TRIGGERED_TAG)
+      .putString(KEY_JUST_UPDATED_VERSION, installedLabel)
       .apply()
     return true
   }
@@ -361,7 +392,14 @@ class ApkDownloadManager(private val context: Context) {
     private const val KEY_PENDING_NOTES = "pending_notes"
     private const val KEY_PENDING_HTML_URL = "pending_html_url"
     private const val KEY_AUTO_TRIGGERED_TAG = "auto_triggered_tag"
+    private const val KEY_JUST_UPDATED_VERSION = "just_updated_version"
     private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
+
+    fun formatVersionTag(version: String): String {
+      val trimmed = version.trim()
+      if (trimmed.isEmpty()) return trimmed
+      return if (trimmed.startsWith("v", ignoreCase = true)) trimmed else "v$trimmed"
+    }
 
     fun formatBytes(bytes: Long): String {
       if (bytes <= 0L) return "0 MB"
