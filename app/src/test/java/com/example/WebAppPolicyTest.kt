@@ -144,4 +144,11 @@ class WebAppPolicyTest {
     nowMs = 3_200L
     assertEquals(BackAction.ExitApp, controller.onBackPressed(canGoBack = false))
   }
+
+  @Test
+  fun `formatBytes renders readable KB and MB sizes`() {
+    assertEquals("0 MB", com.example.update.ApkDownloadManager.formatBytes(0L))
+    assertEquals("64 KB", com.example.update.ApkDownloadManager.formatBytes(65_536L))
+    assertEquals("12.5 MB", com.example.update.ApkDownloadManager.formatBytes(13_107_200L))
+  }
 }

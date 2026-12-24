@@ -33,14 +33,23 @@
     <string name="release_to_refresh">Lepas untuk memuat ulang</string>
     <string name="refreshing">Memuat ulang…</string>
     <string name="update_title">Update Tersedia (%1$s)</string>
-    <string name="update_downloading">Mengunduh pembaruan di latar belakang…</string>
-    <string name="update_ready">Pembaruan selesai diunduh dan siap dipasang.</string>
-    <string name="update_failed">Gagal mengunduh pembaruan. Anda dapat membuka halaman rilis di browser.</string>
-    <string name="update_install">Pasang Update</string>
+    <string name="update_downloading">Mengunduh di latar belakang…</string>
+    <string name="update_background_hint">Berjalan di latar belakang • Anda tetap bisa memakai aplikasi</string>
+    <string name="update_ready">Unduhan selesai — membuka pemasangan otomatis. Ketuk tombol di bawah jika belum muncul.</string>
+    <string name="update_ready_short">Update %1$s siap dipasang</string>
+    <string name="update_banner_downloading">Update %1$s • %2$d%%</string>
+    <string name="update_banner_failed">Unduhan %1$s gagal</string>
+    <string name="update_failed">Gagal mengunduh pembaruan. Anda dapat mencoba ulang atau membuka halaman rilis.</string>
+    <string name="update_install">Pasang Sekarang</string>
+    <string name="update_background">Latar Belakang</string>
     <string name="update_open_release">Buka Rilis</string>
     <string name="update_later">Nanti</string>
     <string name="update_retry_download">Unduh Ulang</string>
     <string name="update_progress_percent">%1$d%%</string>
     <string name="update_no_notes">Versi terbaru MADHAPPS siap digunakan.</string>
+    <string name="update_notif_channel_progress">Progres Pembaruan MADHAPPS</string>
+    <string name="update_notif_channel_progress_desc">Menampilkan progres unduhan pembaruan aplikasi di latar belakang</string>
+    <string name="update_notif_channel_ready">Pembaruan Siap Dipasang</string>
+    <string name="update_notif_channel_ready_desc">Memberi tahu ketika versi terbaru MADHAPPS selesai diunduh dan siap dipasang</string>
     <string name="permission_denied_notice">Izin diperlukan untuk fitur ini pada halaman utama.</string>
 </resources>

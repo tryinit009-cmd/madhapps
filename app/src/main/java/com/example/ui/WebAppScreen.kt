@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
@@ -159,6 +160,28 @@ fun WebAppScreen(
       }
     }
 
+  // Notification permission launcher (Android 13+) for rich background update progress
+  var askedNotificationPermission by remember { mutableStateOf(false) }
+  val notificationPermissionLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      if (granted) {
+        viewModel.refreshUpdateNotificationIfNeeded()
+      }
+    }
+
+  LaunchedEffect(uiState.updateDialogState?.release?.tagName) {
+    val hasUpdate = uiState.updateDialogState != null
+    if (hasUpdate && !askedNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      askedNotificationPermission = true
+      val granted =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+          PackageManager.PERMISSION_GRANTED
+      if (!granted) {
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+      }
+    }
+  }
+
   fun destroyWebView(wv: AppWebView?) {
     if (wv == null) return
     wv.stopLoading()
@@ -179,10 +202,12 @@ fun WebAppScreen(
     val observer = LifecycleEventObserver { _, event ->
       when (event) {
         Lifecycle.Event.ON_RESUME -> {
+          viewModel.onAppForegroundChanged(true)
           primaryWebView?.onResume()
           secondaryWebView?.onResume()
         }
         Lifecycle.Event.ON_PAUSE -> {
+          viewModel.onAppForegroundChanged(false)
           primaryWebView?.onPause()
           secondaryWebView?.onPause()
           CookieManager.getInstance().flush()
@@ -215,7 +240,7 @@ fun WebAppScreen(
       return@BackHandler
     }
 
-    if (uiState.updateDialogState != null) {
+    if (uiState.updateDialogState?.isDialogVisible == true) {
       viewModel.dismissUpdateDialog()
       return@BackHandler
     }
@@ -582,13 +607,24 @@ fun WebAppScreen(
       }
 
       uiState.updateDialogState?.let { updateState ->
-        UpdateAvailableDialog(
-          updateState = updateState,
-          onInstall = { viewModel.installReadyUpdate() },
-          onRetryDownload = { viewModel.retryUpdateDownload() },
-          onOpenRelease = { viewModel.openUpdateReleaseInBrowser() },
-          onDismiss = { viewModel.dismissUpdateDialog() },
-        )
+        if (updateState.isDialogVisible) {
+          UpdateAvailableDialog(
+            updateState = updateState,
+            onInstall = { viewModel.installReadyUpdate() },
+            onMinimize = { viewModel.minimizeUpdateDialog() },
+            onRetryDownload = { viewModel.retryUpdateDownload() },
+            onOpenRelease = { viewModel.openUpdateReleaseInBrowser() },
+            onDismiss = { viewModel.dismissUpdateDialog() },
+          )
+        } else {
+          UpdateProgressBanner(
+            updateState = updateState,
+            onExpand = { viewModel.expandUpdateDialog() },
+            onInstall = { viewModel.installReadyUpdate() },
+            onDismiss = { viewModel.dismissUpdateBanner() },
+            modifier = Modifier.align(Alignment.TopCenter),
+          )
+        }
       }
     }
 

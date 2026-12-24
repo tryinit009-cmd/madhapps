@@ -28,7 +28,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GppBad
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SystemUpdate
@@ -36,11 +41,13 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.example.update.ApkDownloadManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -347,18 +354,28 @@ fun ExitConfirmationDialog(
 fun UpdateAvailableDialog(
   updateState: UpdateDialogState,
   onInstall: () -> Unit,
+  onMinimize: () -> Unit,
   onRetryDownload: () -> Unit,
   onOpenRelease: () -> Unit,
   onDismiss: () -> Unit,
 ) {
   val status = updateState.status
   AlertDialog(
-    onDismissRequest = onDismiss,
+    onDismissRequest = {
+      if (status is UpdateDownloadStatus.Downloading) onMinimize() else onDismiss()
+    },
     icon = {
       Icon(
-        imageVector = Icons.Rounded.SystemUpdate,
+        imageVector =
+          when (status) {
+            is UpdateDownloadStatus.Ready -> Icons.Rounded.DownloadDone
+            is UpdateDownloadStatus.Failed -> Icons.Rounded.ErrorOutline
+            else -> Icons.Rounded.SystemUpdate
+          },
         contentDescription = stringResource(R.string.update_title, updateState.release.tagName),
-        tint = MaterialTheme.colorScheme.primary,
+        tint =
+          if (status is UpdateDownloadStatus.Failed) MaterialTheme.colorScheme.error
+          else MaterialTheme.colorScheme.primary,
       )
     },
     title = {
@@ -381,45 +398,75 @@ fun UpdateAvailableDialog(
         Spacer(modifier = Modifier.height(16.dp))
         when (status) {
           is UpdateDownloadStatus.Downloading -> {
-            Row(
+            Surface(
+              shape = RoundedCornerShape(14.dp),
+              color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
               modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
             ) {
-              Text(
-                text = stringResource(R.string.update_downloading),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
-              )
-              Text(
-                text = stringResource(R.string.update_progress_percent, status.progressPercent),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-              )
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            if (status.totalBytes > 0L) {
-              LinearProgressIndicator(
-                progress = { (status.progressPercent / 100f).coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.surfaceVariant,
-              )
-            } else {
-              LinearProgressIndicator(
-                modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.surfaceVariant,
-              )
+              Column(modifier = Modifier.padding(12.dp)) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Text(
+                    text = stringResource(R.string.update_downloading),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                  )
+                  Text(
+                    text = stringResource(R.string.update_progress_percent, status.progressPercent),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                  )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                if (status.totalBytes > 0L) {
+                  LinearProgressIndicator(
+                    progress = { (status.progressPercent / 100f).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(7.dp).clip(CircleShape),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    strokeCap = StrokeCap.Round,
+                  )
+                  Spacer(modifier = Modifier.height(6.dp))
+                  Text(
+                    text =
+                      "${ApkDownloadManager.formatBytes(status.downloadedBytes)} / ${ApkDownloadManager.formatBytes(status.totalBytes)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                } else {
+                  LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().height(7.dp).clip(CircleShape),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    strokeCap = StrokeCap.Round,
+                  )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                  text = stringResource(R.string.update_background_hint),
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
             }
           }
           is UpdateDownloadStatus.Ready -> {
-            Text(
-              text = stringResource(R.string.update_ready),
-              style = MaterialTheme.typography.labelMedium,
-              color = MaterialTheme.colorScheme.primary,
-            )
+            Surface(
+              shape = RoundedCornerShape(14.dp),
+              color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Text(
+                text = stringResource(R.string.update_ready),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.padding(12.dp),
+              )
+            }
           }
           is UpdateDownloadStatus.Failed -> {
             Text(
@@ -442,6 +489,14 @@ fun UpdateAvailableDialog(
             Text(text = stringResource(R.string.update_install))
           }
         }
+        is UpdateDownloadStatus.Downloading -> {
+          Button(
+            onClick = onMinimize,
+            modifier = Modifier.height(48.dp).testTag("update_background_button"),
+          ) {
+            Text(text = stringResource(R.string.update_background))
+          }
+        }
         is UpdateDownloadStatus.Failed -> {
           Button(
             onClick = onRetryDownload,
@@ -450,7 +505,13 @@ fun UpdateAvailableDialog(
             Text(text = stringResource(R.string.update_retry_download))
           }
         }
-        else -> {
+        UpdateDownloadStatus.Idle -> Unit
+      }
+    },
+    dismissButton = {
+      when (status) {
+        is UpdateDownloadStatus.Downloading,
+        is UpdateDownloadStatus.Failed -> {
           TextButton(
             onClick = onOpenRelease,
             modifier = Modifier.height(48.dp).testTag("update_open_release_button"),
@@ -458,15 +519,144 @@ fun UpdateAvailableDialog(
             Text(text = stringResource(R.string.update_open_release))
           }
         }
-      }
-    },
-    dismissButton = {
-      TextButton(
-        onClick = onDismiss,
-        modifier = Modifier.height(48.dp).testTag("update_later_button"),
-      ) {
-        Text(text = stringResource(R.string.update_later))
+        else -> {
+          TextButton(
+            onClick = onDismiss,
+            modifier = Modifier.height(48.dp).testTag("update_later_button"),
+          ) {
+            Text(text = stringResource(R.string.update_later))
+          }
+        }
       }
     },
   )
+}
+
+@Composable
+fun UpdateProgressBanner(
+  updateState: UpdateDialogState,
+  onExpand: () -> Unit,
+  onInstall: () -> Unit,
+  onDismiss: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val status = updateState.status
+  val isReady = status is UpdateDownloadStatus.Ready
+  val isFailed = status is UpdateDownloadStatus.Failed
+
+  Surface(
+    modifier =
+      modifier
+        .padding(horizontal = 12.dp, vertical = 10.dp)
+        .widthIn(max = 460.dp)
+        .fillMaxWidth()
+        .testTag("update_progress_banner")
+        .clickable {
+          if (isReady) onInstall() else onExpand()
+        },
+    shape = RoundedCornerShape(16.dp),
+    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+    tonalElevation = 8.dp,
+    shadowElevation = 8.dp,
+    border =
+      BorderStroke(
+        width = 1.dp,
+        color =
+          when {
+            isFailed -> MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+            isReady -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+          },
+      ),
+  ) {
+    Column(modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp)) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Icon(
+          imageVector =
+            when {
+              isReady -> Icons.Rounded.DownloadDone
+              isFailed -> Icons.Rounded.ErrorOutline
+              else -> Icons.Rounded.SystemUpdate
+            },
+          contentDescription = null,
+          tint =
+            if (isFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+          modifier = Modifier.size(20.dp),
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text =
+              when (status) {
+                is UpdateDownloadStatus.Downloading ->
+                  stringResource(
+                    R.string.update_banner_downloading,
+                    updateState.release.tagName,
+                    status.progressPercent,
+                  )
+                is UpdateDownloadStatus.Ready ->
+                  stringResource(R.string.update_ready_short, updateState.release.tagName)
+                is UpdateDownloadStatus.Failed ->
+                  stringResource(R.string.update_banner_failed, updateState.release.tagName)
+                UpdateDownloadStatus.Idle ->
+                  stringResource(R.string.update_title, updateState.release.tagName)
+              },
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          if (status is UpdateDownloadStatus.Downloading && status.totalBytes > 0L) {
+            Text(
+              text =
+                "${ApkDownloadManager.formatBytes(status.downloadedBytes)} / ${ApkDownloadManager.formatBytes(status.totalBytes)}",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+        if (isReady) {
+          TextButton(
+            onClick = onInstall,
+            modifier = Modifier.height(48.dp).testTag("update_banner_install_button"),
+          ) {
+            Text(text = stringResource(R.string.update_install))
+          }
+        }
+        IconButton(
+          onClick = if (status is UpdateDownloadStatus.Downloading) onExpand else onDismiss,
+        ) {
+          Icon(
+            imageVector = if (status is UpdateDownloadStatus.Downloading) Icons.Rounded.SystemUpdate else Icons.Rounded.Close,
+            contentDescription = stringResource(if (status is UpdateDownloadStatus.Downloading) R.string.menu_open else R.string.cancel),
+            modifier = Modifier.size(18.dp),
+          )
+        }
+      }
+      if (status is UpdateDownloadStatus.Downloading) {
+        Spacer(modifier = Modifier.height(6.dp))
+        Box(modifier = Modifier.fillMaxWidth().padding(end = 8.dp)) {
+          if (status.totalBytes > 0L) {
+            LinearProgressIndicator(
+              progress = { (status.progressPercent / 100f).coerceIn(0f, 1f) },
+              modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+              color = MaterialTheme.colorScheme.primary,
+              trackColor = MaterialTheme.colorScheme.surfaceVariant,
+              strokeCap = StrokeCap.Round,
+            )
+          } else {
+            LinearProgressIndicator(
+              modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+              color = MaterialTheme.colorScheme.primary,
+              trackColor = MaterialTheme.colorScheme.surfaceVariant,
+              strokeCap = StrokeCap.Round,
+            )
+          }
+        }
+      }
+    }
+  }
 }

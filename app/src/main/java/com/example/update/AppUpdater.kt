@@ -11,6 +11,7 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -30,11 +31,21 @@ data class GitHubReleaseInfo(
   val apkAsset: ApkAssetInfo,
 )
 
+data class PendingUpdateRecord(
+  val tagName: String,
+  val downloadId: Long,
+  val notes: String,
+  val htmlUrl: String,
+)
+
 sealed interface UpdateDownloadStatus {
   data object Idle : UpdateDownloadStatus
 
-  data class Downloading(val progressPercent: Int, val downloadedBytes: Long, val totalBytes: Long) :
-    UpdateDownloadStatus
+  data class Downloading(
+    val progressPercent: Int,
+    val downloadedBytes: Long,
+    val totalBytes: Long,
+  ) : UpdateDownloadStatus
 
   data class Ready(val downloadId: Long) : UpdateDownloadStatus
 
@@ -44,6 +55,7 @@ sealed interface UpdateDownloadStatus {
 data class UpdateDialogState(
   val release: GitHubReleaseInfo,
   val status: UpdateDownloadStatus = UpdateDownloadStatus.Idle,
+  val isDialogVisible: Boolean = true,
 )
 
 /**
@@ -161,12 +173,61 @@ object GitHubReleaseClient {
 
 /**
  * Mengelola pengunduhan APK update di background via DownloadManager dengan anti-duplikasi
- * berbasis SharedPreferences dan fallback aman tanpa izin REQUEST_INSTALL_PACKAGES.
+ * berbasis SharedPreferences, penyimpanan metadata untuk BroadcastReceiver, dan fallback aman
+ * tanpa izin REQUEST_INSTALL_PACKAGES.
  */
 class ApkDownloadManager(private val context: Context) {
   private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
   private val downloadManager =
     context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+
+  fun getSavedPendingUpdate(): PendingUpdateRecord? {
+    val tag = prefs.getString(KEY_PENDING_TAG, null)?.takeIf { it.isNotBlank() } ?: return null
+    val id = prefs.getLong(KEY_PENDING_DOWNLOAD_ID, -1L)
+    if (id <= 0L) return null
+    val notes = prefs.getString(KEY_PENDING_NOTES, "").orEmpty()
+    val htmlUrl = prefs.getString(KEY_PENDING_HTML_URL, "").orEmpty()
+    return PendingUpdateRecord(tagName = tag, downloadId = id, notes = notes, htmlUrl = htmlUrl)
+  }
+
+  fun hasAutoTriggeredInstall(tagName: String): Boolean {
+    return prefs.getString(KEY_AUTO_TRIGGERED_TAG, null) == tagName
+  }
+
+  fun markAutoTriggeredInstall(tagName: String) {
+    prefs.edit().putString(KEY_AUTO_TRIGGERED_TAG, tagName).apply()
+  }
+
+  /**
+   * Menghapus file APK hasil unduhan dari DownloadManager beserta notifikasinya begitu versi baru
+   * sudah terpasang. Tidak menghapus APK jika pembaruan belum terpasang (mis. user batal install).
+   */
+  fun cleanupInstalledUpdateApkIfNeeded(
+    currentVersion: String,
+    forceCleanup: Boolean = false,
+  ): Boolean {
+    val pending = getSavedPendingUpdate() ?: return false
+    val alreadyInstalled =
+      forceCleanup || UpdateVersionParser.compareSemver(pending.tagName, currentVersion) <= 0
+    if (!alreadyInstalled) return false
+
+    try {
+      downloadManager.remove(pending.downloadId)
+    } catch (_: Exception) {
+      // Abaikan jika entri sudah dihapus manual oleh pengguna
+    }
+
+    UpdateNotificationHelper.cancel(context)
+    prefs
+      .edit()
+      .remove(KEY_PENDING_TAG)
+      .remove(KEY_PENDING_DOWNLOAD_ID)
+      .remove(KEY_PENDING_NOTES)
+      .remove(KEY_PENDING_HTML_URL)
+      .remove(KEY_AUTO_TRIGGERED_TAG)
+      .apply()
+    return true
+  }
 
   fun getOrEnqueueDownload(release: GitHubReleaseInfo, forceRestart: Boolean = false): Long? {
     if (!forceRestart) {
@@ -190,20 +251,32 @@ class ApkDownloadManager(private val context: Context) {
         "${AppConfig.APP_NAME}-${release.tagName}.apk"
       }
 
+    fun buildRequest(visibility: Int): DownloadManager.Request {
+      return DownloadManager.Request(Uri.parse(url)).apply {
+        setTitle("${AppConfig.APP_NAME} ${release.tagName}")
+        setDescription("Mengunduh pembaruan aplikasi")
+        setMimeType(APK_MIME_TYPE)
+        setNotificationVisibility(visibility)
+        setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeName)
+      }
+    }
+
     return try {
-      val request =
-        DownloadManager.Request(Uri.parse(url)).apply {
-          setTitle("${AppConfig.APP_NAME} ${release.tagName}")
-          setDescription("Mengunduh pembaruan aplikasi")
-          setMimeType(APK_MIME_TYPE)
-          setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-          setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeName)
+      // Gunakan VISIBILITY_HIDDEN agar hanya notifikasi progres kaya milik aplikasi yang tampil
+      val downloadId =
+        try {
+          downloadManager.enqueue(buildRequest(DownloadManager.Request.VISIBILITY_HIDDEN))
+        } catch (_: SecurityException) {
+          downloadManager.enqueue(
+            buildRequest(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+          )
         }
-      val downloadId = downloadManager.enqueue(request)
       prefs
         .edit()
         .putString(KEY_PENDING_TAG, release.tagName)
         .putLong(KEY_PENDING_DOWNLOAD_ID, downloadId)
+        .putString(KEY_PENDING_NOTES, release.notes)
+        .putString(KEY_PENDING_HTML_URL, release.htmlUrl)
         .apply()
       downloadId
     } catch (_: Exception) {
@@ -285,6 +358,20 @@ class ApkDownloadManager(private val context: Context) {
     private const val PREFS_NAME = "madhapps_updater"
     private const val KEY_PENDING_TAG = "pending_tag"
     private const val KEY_PENDING_DOWNLOAD_ID = "pending_download_id"
+    private const val KEY_PENDING_NOTES = "pending_notes"
+    private const val KEY_PENDING_HTML_URL = "pending_html_url"
+    private const val KEY_AUTO_TRIGGERED_TAG = "auto_triggered_tag"
     private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
+
+    fun formatBytes(bytes: Long): String {
+      if (bytes <= 0L) return "0 MB"
+      val kb = bytes / 1024.0
+      val mb = kb / 1024.0
+      return if (mb >= 0.1) {
+        String.format(Locale.US, "%.1f MB", mb)
+      } else {
+        String.format(Locale.US, "%.0f KB", kb.coerceAtLeast(1.0))
+      }
+    }
   }
 }
