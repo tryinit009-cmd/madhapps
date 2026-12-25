@@ -129,4 +129,50 @@ class ExampleRobolectricTest {
     assertNotNull(parsed)
     assertEquals("", parsed?.notes)
   }
+
+  @Test
+  fun `sitePermissionStore scopes remembered decisions strictly to https origins`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val store = com.example.webview.SitePermissionStore(context)
+    store.clearAll()
+
+    assertFalse(
+      store.rememberDecision(
+        "http://insecure.example.com",
+        com.example.webview.SitePermissionType.CAMERA,
+        true,
+      )
+    )
+    assertEquals(0, store.countSavedDecisions())
+
+    assertTrue(
+      store.rememberDecision(
+        "https://app.example.com/scanner",
+        com.example.webview.SitePermissionType.CAMERA,
+        true,
+      )
+    )
+    assertTrue(
+      store.rememberDecision(
+        "https://app.example.com/map",
+        com.example.webview.SitePermissionType.LOCATION,
+        false,
+      )
+    )
+    assertEquals(
+      true,
+      store.getDecision("https://APP.EXAMPLE.COM/other", com.example.webview.SitePermissionType.CAMERA),
+    )
+    assertEquals(
+      false,
+      store.getDecision("https://app.example.com", com.example.webview.SitePermissionType.LOCATION),
+    )
+    assertNull(
+      store.getDecision("https://evil.app.example.com", com.example.webview.SitePermissionType.CAMERA)
+    )
+    assertEquals(2, store.countSavedDecisions())
+
+    store.clearAll()
+    assertEquals(0, store.countSavedDecisions())
+  }
 }

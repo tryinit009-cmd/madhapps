@@ -20,6 +20,7 @@ class AppWebView(context: Context) : WebView(context) {
   @Volatile private var jsAllowsPullToRefresh: Boolean = true
   var onBlobDataReady: ((dataUrl: String, fileName: String, mimeType: String) -> Unit)? = null
   var onBlobDownloadFailed: (() -> Unit)? = null
+  var onBlobTooLarge: (() -> Unit)? = null
   var onThemeColorDetected: ((colorArgb: Int?) -> Unit)? = null
   var onCredentialsSubmitted: ((origin: String, username: String, password: String) -> Unit)? = null
   var onLoginFormPresenceChanged: ((url: String, hasLoginForm: Boolean) -> Unit)? = null
@@ -60,6 +61,26 @@ class AppWebView(context: Context) : WebView(context) {
       @JavascriptInterface
       fun onBlobDownloaded(dataUrl: String, fileName: String, mimeType: String) {
         post { onBlobDataReady?.invoke(dataUrl, fileName, mimeType) }
+      }
+
+      @JavascriptInterface
+      fun onAnchorExport(href: String?, fileName: String?, mimeType: String?) {
+        val safeHref = href.orEmpty().trim()
+        val safeName = fileName.orEmpty().trim()
+        val safeMime = mimeType.orEmpty().trim()
+        post {
+          when {
+            safeHref.startsWith("blob:https://", ignoreCase = true) ->
+              downloadHttpsBlob(safeHref, safeName, safeMime.ifBlank { "application/octet-stream" })
+            safeHref.startsWith("data:", ignoreCase = true) ->
+              onBlobDataReady?.invoke(safeHref, safeName, safeMime)
+          }
+        }
+      }
+
+      @JavascriptInterface
+      fun onBlobTooLargeDetected() {
+        post { onBlobTooLarge?.invoke() }
       }
 
       @JavascriptInterface
@@ -187,6 +208,10 @@ class AppWebView(context: Context) : WebView(context) {
           fetch($quotedUrl)
             .then(function(res) { return res.blob(); })
             .then(function(blob) {
+              if (blob.size > 52428800) {
+                if (window.$BRIDGE_NAME && window.$BRIDGE_NAME.onBlobTooLargeDetected) window.$BRIDGE_NAME.onBlobTooLargeDetected();
+                return;
+              }
               var reader = new FileReader();
               reader.onloadend = function() {
                 if (typeof reader.result === 'string' && window.$BRIDGE_NAME && window.$BRIDGE_NAME.onBlobDownloaded) {
@@ -435,6 +460,28 @@ class AppWebView(context: Context) : WebView(context) {
             var bodyObserver = new MutationObserver(scheduleLoginCheck);
             bodyObserver.observe(document.body, { childList: true, subtree: true });
           }
+        }
+
+        if (!window.__appExportObserverInstalled) {
+          window.__appExportObserverInstalled = true;
+          document.addEventListener('click', function(e) {
+            try {
+              var anchor = e.target && e.target.closest ? e.target.closest('a[download]') : null;
+              if (!anchor) return;
+              var href = (anchor.getAttribute('href') || anchor.href || '').trim();
+              if (!href) return;
+              var lower = href.toLowerCase();
+              if (lower.indexOf('blob:https://') === 0 || lower.indexOf('data:') === 0) {
+                var dlName = (anchor.getAttribute('download') || '').trim();
+                var mimeType = (anchor.getAttribute('type') || '').trim();
+                if (window.$BRIDGE_NAME && window.$BRIDGE_NAME.onAnchorExport) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  window.$BRIDGE_NAME.onAnchorExport(href, dlName, mimeType);
+                }
+              }
+            } catch (_) {}
+          }, true);
         }
       })();
       """

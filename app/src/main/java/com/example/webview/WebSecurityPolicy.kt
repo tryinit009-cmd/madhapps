@@ -154,7 +154,8 @@ object WebSecurityPolicy {
     if (!url.startsWith("https://", ignoreCase = true)) {
       return null
     }
-    val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+    val rawFileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+    val fileName = FileAndMediaHelper.sanitizeExportFileName(rawFileName, mimeType)
     val request =
       DownloadManager.Request(Uri.parse(url)).apply {
         setMimeType(mimeType)

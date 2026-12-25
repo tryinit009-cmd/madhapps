@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.CloseFullscreen
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Splitscreen
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -87,6 +88,7 @@ fun FloatingNavOverlay(
   onRefresh: () -> Unit,
   onToggleSplitScreen: () -> Unit,
   onOpenSavedPasswords: () -> Unit,
+  onOpenPermissions: () -> Unit,
   onExit: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -112,8 +114,8 @@ fun FloatingNavOverlay(
     val density = LocalDensity.current
     val buttonSizeDp = 48.dp
     val marginDp = 14.dp
-    val menuWidthDp = 212.dp
-    val estimatedMenuHeightDp = 360.dp
+    val menuWidthDp = 216.dp
+    val estimatedMenuHeightDp = 414.dp
     val gapDp = 10.dp
 
     val buttonSizePx = with(density) { buttonSizeDp.toPx() }
@@ -279,6 +281,16 @@ fun FloatingNavOverlay(
             onClick = {
               onCloseMenu()
               onOpenSavedPasswords()
+            },
+          )
+          FloatingMenuActionRow(
+            icon = Icons.Rounded.Security,
+            label = stringResource(R.string.nav_permissions),
+            enabled = true,
+            testTag = "menu_permissions_button",
+            onClick = {
+              onCloseMenu()
+              onOpenPermissions()
             },
           )
           HorizontalDivider(

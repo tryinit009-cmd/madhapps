@@ -155,4 +155,94 @@ class WebAppPolicyTest {
     assertEquals("64 KB", com.example.update.ApkDownloadManager.formatBytes(65_536L))
     assertEquals("12.5 MB", com.example.update.ApkDownloadManager.formatBytes(13_107_200L))
   }
+
+  @Test
+  fun `fileAndMediaHelper resolves import mime types safely`() {
+    val csvXlsx =
+      com.example.webview.FileAndMediaHelper.extractAcceptedMimeTypes(arrayOf(".csv,.xlsx"))
+    assertEquals(
+      listOf(
+        "text/csv",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      ),
+      csvXlsx.toList(),
+    )
+
+    val withUnknown =
+      com.example.webview.FileAndMediaHelper.extractAcceptedMimeTypes(
+        arrayOf(".json", ".customext"),
+        extensionResolver = { ext -> if (ext == "json") "application/json" else null },
+      )
+    assertEquals(listOf("*/*"), withUnknown.toList())
+
+    val empty = com.example.webview.FileAndMediaHelper.extractAcceptedMimeTypes(emptyArray())
+    assertEquals(listOf("*/*"), empty.toList())
+  }
+
+  @Test
+  fun `fileAndMediaHelper chooses correct camera option`() {
+    assertEquals(
+      com.example.webview.CameraChooserMode.IMAGE_ONLY,
+      com.example.webview.FileAndMediaHelper.shouldOfferCameraOption(arrayOf("image/*"), false),
+    )
+    assertEquals(
+      com.example.webview.CameraChooserMode.VIDEO_ONLY,
+      com.example.webview.FileAndMediaHelper.shouldOfferCameraOption(arrayOf("video/*"), false),
+    )
+    assertEquals(
+      com.example.webview.CameraChooserMode.IMAGE_OR_VIDEO,
+      com.example.webview.FileAndMediaHelper.shouldOfferCameraOption(
+        arrayOf("image/*", "video/*"),
+        false,
+      ),
+    )
+    assertEquals(
+      com.example.webview.CameraChooserMode.NONE,
+      com.example.webview.FileAndMediaHelper.shouldOfferCameraOption(arrayOf(".pdf", ".csv"), false),
+    )
+    assertEquals(
+      com.example.webview.CameraChooserMode.IMAGE_ONLY,
+      com.example.webview.FileAndMediaHelper.shouldOfferCameraOption(arrayOf("*/*"), false),
+    )
+    assertEquals(
+      com.example.webview.CameraChooserMode.IMAGE_OR_VIDEO,
+      com.example.webview.FileAndMediaHelper.shouldOfferCameraOption(arrayOf("*/*"), true),
+    )
+  }
+
+  @Test
+  fun `sanitizeExportFileName strips path traversal and infers extension`() {
+    assertEquals(
+      "laporan.csv",
+      com.example.webview.FileAndMediaHelper.sanitizeExportFileName(
+        rawName = "../../etc/laporan.csv",
+        mimeType = "text/csv",
+        timestampMs = 100L,
+      ),
+    )
+    assertEquals(
+      "export_100.json",
+      com.example.webview.FileAndMediaHelper.sanitizeExportFileName(
+        rawName = "downloadfile.bin",
+        mimeType = "application/json",
+        timestampMs = 100L,
+      ),
+    )
+    assertEquals(
+      "data_export.xlsx",
+      com.example.webview.FileAndMediaHelper.sanitizeExportFileName(
+        rawName = "data_export",
+        mimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        timestampMs = 100L,
+      ),
+    )
+    assertEquals(
+      "secret.pdf",
+      com.example.webview.FileAndMediaHelper.sanitizeExportFileName(
+        rawName = "...secret.pdf",
+        mimeType = "application/pdf",
+        timestampMs = 100L,
+      ),
+    )
+  }
 }

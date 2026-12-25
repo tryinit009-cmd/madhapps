@@ -1,21 +1,16 @@
 package com.example.ui
 
 import android.annotation.SuppressLint
-import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
-import android.os.Environment
 import android.os.Message
-import android.provider.MediaStore
-import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
-import android.webkit.MimeTypeMap
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
@@ -27,7 +22,6 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -61,9 +55,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.AppConfig
 import com.example.R
 import com.example.webview.AppWebView
+import com.example.webview.FileAndMediaHelper
 import com.example.webview.PullToRefreshWebContainer
-import java.io.File
-import java.io.FileOutputStream
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -271,8 +264,12 @@ fun createConfiguredWebView(
   onRendererGone: (AppWebView, didCrash: Boolean) -> Unit,
   onShowFileChooser: (ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams?) -> Boolean,
   onCameraPermissionRequested: (PermissionRequest) -> Unit,
+  onPermissionRequestCanceled: (PermissionRequest) -> Unit,
   onGeolocationRequested: (String, GeolocationPermissions.Callback) -> Unit,
   onDownload: (url: String, userAgent: String, contentDisposition: String?, mimeType: String?) -> Unit,
+  onDataExportReady: (dataUrl: String, fileName: String, mimeType: String) -> Unit,
+  onExportTooLarge: () -> Unit,
+  onExportFailed: () -> Unit,
   onShowCustomVideoView: (View, WebChromeClient.CustomViewCallback) -> Unit,
   onHideCustomVideoView: () -> Unit,
 ): AppWebView {
@@ -397,6 +394,11 @@ fun createConfiguredWebView(
         webView.post { onCameraPermissionRequested(request) }
       }
 
+      override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+        if (request == null) return
+        webView.post { onPermissionRequestCanceled(request) }
+      }
+
       override fun onGeolocationPermissionsShowPrompt(
         origin: String?,
         callback: GeolocationPermissions.Callback?,
@@ -461,49 +463,16 @@ fun createConfiguredWebView(
     }
 
   webView.onBlobDataReady = { dataUrl, fileName, mimeType ->
-    val savedName = saveDataUriToDownloads(context, dataUrl, mimeType, fileName)
-    if (savedName != null) {
-      Toast.makeText(
-          context,
-          context.getString(R.string.downloading_file, savedName),
-          Toast.LENGTH_SHORT,
-        )
-        .show()
-    } else {
-      Toast.makeText(context, context.getString(R.string.download_failed), Toast.LENGTH_SHORT)
-        .show()
-    }
+    onDataExportReady(dataUrl, fileName, mimeType)
   }
-  webView.onBlobDownloadFailed = {
-    Toast.makeText(context, context.getString(R.string.download_failed), Toast.LENGTH_SHORT).show()
-  }
+  webView.onBlobTooLarge = { onExportTooLarge() }
+  webView.onBlobDownloadFailed = { onExportFailed() }
 
   webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
     onDownload(url, userAgent, contentDisposition, mimeType)
   }
 
   return webView
-}
-
-fun extractAcceptedMimeTypes(acceptTypes: Array<String>?): Array<String> {
-  if (acceptTypes.isNullOrEmpty()) return arrayOf("*/*")
-  val mimeMap = MimeTypeMap.getSingleton()
-  val resolved =
-    acceptTypes
-      .flatMap { it.split(",") }
-      .map { it.trim() }
-      .filter { it.isNotEmpty() }
-      .mapNotNull { entry ->
-        when {
-          entry == "*/*" -> "*/*"
-          entry.contains("/") -> entry
-          entry.startsWith(".") ->
-            mimeMap.getMimeTypeFromExtension(entry.removePrefix(".").lowercase())
-          else -> mimeMap.getMimeTypeFromExtension(entry.lowercase())
-        }
-      }
-      .distinct()
-  return if (resolved.isEmpty()) arrayOf("*/*") else resolved.toTypedArray()
 }
 
 fun handleDownloadRequest(
@@ -513,21 +482,18 @@ fun handleDownloadRequest(
   userAgent: String,
   contentDisposition: String?,
   mimeType: String?,
+  onDataExportReady: (dataUrl: String, fileName: String, mimeType: String) -> Unit,
   showToast: (String) -> Unit,
 ) {
   if (url.startsWith("blob:https://", ignoreCase = true)) {
     val guessed = URLUtil.guessFileName(url, contentDisposition, mimeType)
-    webView?.downloadHttpsBlob(url, guessed, mimeType ?: "application/octet-stream")
+    val sanitized = FileAndMediaHelper.sanitizeExportFileName(guessed, mimeType)
+    webView?.downloadHttpsBlob(url, sanitized, mimeType ?: "application/octet-stream")
     return
   }
 
   if (url.startsWith("data:", ignoreCase = true)) {
-    val savedName = saveDataUriToDownloads(context, url, mimeType)
-    if (savedName != null) {
-      showToast(context.getString(R.string.downloading_file, savedName))
-    } else {
-      showToast(context.getString(R.string.download_failed))
-    }
+    onDataExportReady(url, "", mimeType.orEmpty())
     return
   }
 
@@ -548,54 +514,5 @@ fun handleDownloadRequest(
     showToast(context.getString(R.string.downloading_file, fileName))
   } else {
     showToast(context.getString(R.string.download_failed))
-  }
-}
-
-private fun saveDataUriToDownloads(
-  context: Context,
-  dataUri: String,
-  fallbackMimeType: String?,
-  preferredFileName: String? = null,
-): String? {
-  return try {
-    val commaIndex = dataUri.indexOf(',')
-    if (commaIndex == -1) return null
-    val header = dataUri.substring(5, commaIndex)
-    val payload = dataUri.substring(commaIndex + 1)
-    val isBase64 = header.contains(";base64", ignoreCase = true)
-    val mimeType =
-      header.substringBefore(';').ifBlank { fallbackMimeType ?: "application/octet-stream" }
-    val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType) ?: "bin"
-    val sanitizedPreferred =
-      preferredFileName
-        ?.trim()
-        ?.replace(Regex("[\\\\/:*?\"<>|]"), "_")
-        ?.takeIf { it.isNotBlank() && it != "downloadfile.bin" }
-    val fileName = sanitizedPreferred ?: "download_${System.currentTimeMillis()}.$ext"
-    val bytes =
-      if (isBase64) Base64.decode(payload, Base64.DEFAULT) else Uri.decode(payload).toByteArray()
-
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      val values =
-        ContentValues().apply {
-          put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-          put(MediaStore.Downloads.MIME_TYPE, mimeType)
-          put(MediaStore.Downloads.IS_PENDING, 1)
-        }
-      val resolver = context.contentResolver
-      val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
-      resolver.openOutputStream(itemUri)?.use { it.write(bytes) }
-      values.clear()
-      values.put(MediaStore.Downloads.IS_PENDING, 0)
-      resolver.update(itemUri, values, null, null)
-    } else {
-      @Suppress("DEPRECATION")
-      val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-      dir.mkdirs()
-      FileOutputStream(File(dir, fileName)).use { it.write(bytes) }
-    }
-    fileName
-  } catch (_: Exception) {
-    null
   }
 }

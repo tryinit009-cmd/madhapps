@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.Manifest
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -51,9 +52,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -77,11 +80,38 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.AppConfig
 import com.example.R
+import com.example.vault.CredentialOrigin
 import com.example.webview.AppWebView
 import com.example.webview.BackAction
 import com.example.webview.BackPressController
+import com.example.webview.CameraChooserMode
+import com.example.webview.ExportNotificationHelper
+import com.example.webview.ExportSaveResult
+import com.example.webview.FileAndMediaHelper
 import com.example.webview.NavigationDecision
+import com.example.webview.SitePermissionStore
+import com.example.webview.SitePermissionType
 import com.example.webview.WebSecurityPolicy
+import java.io.File
+import kotlinx.coroutines.launch
+
+private enum class CaptureLaunchKind {
+  IMAGE,
+  VIDEO,
+}
+
+private data class PendingFileChooserState(
+  val mimeTypes: Array<String>,
+  val allowMultiple: Boolean,
+  val cameraMode: CameraChooserMode,
+)
+
+private data class PendingSitePermissionPrompt(
+  val origin: String,
+  val type: SitePermissionType,
+  val cameraRequest: PermissionRequest? = null,
+  val geoCallback: GeolocationPermissions.Callback? = null,
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -117,8 +147,65 @@ fun WebAppScreen(
   var customVideoView by remember { mutableStateOf<View?>(null) }
   var customVideoCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
 
-  // File upload callback state
+  val coroutineScope = rememberCoroutineScope()
+  val sitePermissionStore = remember { SitePermissionStore(context.applicationContext) }
+
+  // Live permission status state for the "Izin Akses" dialog
+  var showPermissionsDialog by remember { mutableStateOf(false) }
+  var hasCameraPermission by remember {
+    mutableStateOf(
+      ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+        PackageManager.PERMISSION_GRANTED
+    )
+  }
+  var hasLocationPermission by remember {
+    mutableStateOf(
+      ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED
+    )
+  }
+  var isGpsEnabled by remember {
+    mutableStateOf(FileAndMediaHelper.isDeviceLocationEnabled(context))
+  }
+  var savedSiteDecisionCount by remember {
+    mutableIntStateOf(sitePermissionStore.countSavedDecisions())
+  }
+
+  fun refreshPermissionStatuses() {
+    hasCameraPermission =
+      ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+        PackageManager.PERMISSION_GRANTED
+    hasLocationPermission =
+      ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED
+    isGpsEnabled = FileAndMediaHelper.isDeviceLocationEnabled(context)
+    savedSiteDecisionCount = sitePermissionStore.countSavedDecisions()
+  }
+
+  // File import / export / camera capture callback state
   var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+  var pendingFileChooser by remember { mutableStateOf<PendingFileChooserState?>(null) }
+  var pendingCaptureUri by remember { mutableStateOf<Uri?>(null) }
+  var pendingCaptureFile by remember { mutableStateOf<File?>(null) }
+  var pendingCaptureKind by remember { mutableStateOf<CaptureLaunchKind?>(null) }
+
+  fun cancelPendingFileCallback() {
+    pendingFileCallback?.onReceiveValue(null)
+    pendingFileCallback = null
+    pendingFileChooser = null
+  }
+
+  fun clearTempCaptureFile(deleteFile: Boolean) {
+    if (deleteFile) {
+      runCatching { pendingCaptureFile?.delete() }
+    }
+    pendingCaptureFile = null
+    pendingCaptureUri = null
+  }
 
   val singleFileLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -132,11 +219,96 @@ fun WebAppScreen(
       pendingFileCallback = null
     }
 
-  // Camera permission state (strictly allowlisted to HOME_URL domain)
+  val createDocumentLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
+      pendingFileCallback?.onReceiveValue(if (uri != null) arrayOf(uri) else null)
+      pendingFileCallback = null
+    }
+
+  val takePictureLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+      val capturedUri = pendingCaptureUri
+      clearTempCaptureFile(deleteFile = !success)
+      pendingFileCallback?.onReceiveValue(
+        if (success && capturedUri != null) arrayOf(capturedUri) else null
+      )
+      pendingFileCallback = null
+    }
+
+  val captureVideoLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { success ->
+      val capturedUri = pendingCaptureUri
+      clearTempCaptureFile(deleteFile = !success)
+      pendingFileCallback?.onReceiveValue(
+        if (success && capturedUri != null) arrayOf(capturedUri) else null
+      )
+      pendingFileCallback = null
+    }
+
+  fun launchFilePicker(mimeTypes: Array<String>, allowMultiple: Boolean) {
+    try {
+      if (allowMultiple) {
+        multiFileLauncher.launch(mimeTypes)
+      } else {
+        singleFileLauncher.launch(mimeTypes)
+      }
+    } catch (_: ActivityNotFoundException) {
+      cancelPendingFileCallback()
+      showToast(context.getString(R.string.file_picker_unavailable))
+    } catch (_: Exception) {
+      cancelPendingFileCallback()
+      showToast(context.getString(R.string.file_picker_unavailable))
+    }
+  }
+
+  fun launchCameraCaptureNow(kind: CaptureLaunchKind) {
+    val isVideo = kind == CaptureLaunchKind.VIDEO
+    val created = FileAndMediaHelper.createTempCameraCaptureFile(context, isVideo)
+    if (created == null) {
+      cancelPendingFileCallback()
+      showToast(context.getString(R.string.permission_camera_unavailable))
+      return
+    }
+    pendingCaptureFile = created.first
+    pendingCaptureUri = created.second
+    try {
+      if (isVideo) {
+        captureVideoLauncher.launch(created.second)
+      } else {
+        takePictureLauncher.launch(created.second)
+      }
+    } catch (_: ActivityNotFoundException) {
+      clearTempCaptureFile(deleteFile = true)
+      cancelPendingFileCallback()
+      showToast(context.getString(R.string.permission_camera_unavailable))
+    } catch (_: Exception) {
+      clearTempCaptureFile(deleteFile = true)
+      cancelPendingFileCallback()
+      showToast(context.getString(R.string.permission_camera_unavailable))
+    }
+  }
+
+  // Camera & Location runtime permission state + per-origin consent dialog for linked HTTPS apps
   var pendingCameraRequest by remember { mutableStateOf<PermissionRequest?>(null) }
+  var pendingGeoOrigin by remember { mutableStateOf<String?>(null) }
+  var pendingGeoCallback by remember { mutableStateOf<GeolocationPermissions.Callback?>(null) }
+  var pendingSitePermission by remember { mutableStateOf<PendingSitePermissionPrompt?>(null) }
 
   val cameraPermissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      refreshPermissionStatuses()
+      val captureKind = pendingCaptureKind
+      pendingCaptureKind = null
+      if (captureKind != null) {
+        if (granted) {
+          launchCameraCaptureNow(captureKind)
+        } else {
+          cancelPendingFileCallback()
+          showToast(context.getString(R.string.permission_camera_denied))
+        }
+        return@rememberLauncherForActivityResult
+      }
+
       val request = pendingCameraRequest
       pendingCameraRequest = null
       if (request != null) {
@@ -144,16 +316,16 @@ fun WebAppScreen(
           request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
         } else {
           request.deny()
+          showToast(context.getString(R.string.permission_camera_denied))
         }
+      } else if (!granted) {
+        showToast(context.getString(R.string.permission_camera_denied))
       }
     }
 
-  // Location permission state (strictly allowlisted to HOME_URL domain)
-  var pendingGeoOrigin by remember { mutableStateOf<String?>(null) }
-  var pendingGeoCallback by remember { mutableStateOf<GeolocationPermissions.Callback?>(null) }
-
   val locationPermissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+      refreshPermissionStatuses()
       val origin = pendingGeoOrigin
       val callback = pendingGeoCallback
       pendingGeoOrigin = null
@@ -163,8 +335,105 @@ fun WebAppScreen(
           result[Manifest.permission.ACCESS_COARSE_LOCATION] == true
       if (origin != null && callback != null) {
         callback.invoke(origin, granted, false)
+        if (!granted) {
+          showToast(context.getString(R.string.permission_location_denied))
+        } else if (!FileAndMediaHelper.isDeviceLocationEnabled(context)) {
+          showToast(context.getString(R.string.permission_gps_disabled))
+        }
+      } else {
+        if (!granted) {
+          showToast(context.getString(R.string.permission_location_denied))
+        } else if (!FileAndMediaHelper.isDeviceLocationEnabled(context)) {
+          showToast(context.getString(R.string.permission_gps_disabled))
+        }
       }
     }
+
+  fun startCameraCaptureFlow(kind: CaptureLaunchKind) {
+    val granted =
+      ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+        PackageManager.PERMISSION_GRANTED
+    if (granted) {
+      launchCameraCaptureNow(kind)
+    } else {
+      pendingCaptureKind = kind
+      cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+    }
+  }
+
+  fun grantOrRequestWebCamera(request: PermissionRequest) {
+    val granted =
+      ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+        PackageManager.PERMISSION_GRANTED
+    if (granted) {
+      request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+    } else {
+      pendingCameraRequest?.deny()
+      pendingCameraRequest = request
+      cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+    }
+  }
+
+  fun grantOrRequestWebLocation(origin: String, callback: GeolocationPermissions.Callback) {
+    val hasFine =
+      ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED
+    val hasCoarse =
+      ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED
+    if (hasFine || hasCoarse) {
+      callback.invoke(origin, true, false)
+      if (!FileAndMediaHelper.isDeviceLocationEnabled(context)) {
+        showToast(context.getString(R.string.permission_gps_disabled))
+      }
+    } else {
+      pendingGeoCallback?.invoke(pendingGeoOrigin, false, false)
+      pendingGeoOrigin = origin
+      pendingGeoCallback = callback
+      locationPermissionLauncher.launch(
+        arrayOf(
+          Manifest.permission.ACCESS_COARSE_LOCATION,
+          Manifest.permission.ACCESS_FINE_LOCATION,
+        )
+      )
+    }
+  }
+
+  fun dismissPendingSitePermission(denyAndForget: Boolean) {
+    val prompt = pendingSitePermission ?: return
+    pendingSitePermission = null
+    if (denyAndForget) {
+      sitePermissionStore.rememberDecision(prompt.origin, prompt.type, false)
+      savedSiteDecisionCount = sitePermissionStore.countSavedDecisions()
+    }
+    prompt.cameraRequest?.deny()
+    prompt.geoCallback?.invoke(prompt.origin, false, false)
+  }
+
+  fun handleAsyncExport(dataUrl: String, fileName: String, mimeType: String) {
+    coroutineScope.launch {
+      when (
+        val result =
+          FileAndMediaHelper.saveExportedDataToDownloads(
+            context = context,
+            dataUri = dataUrl,
+            fallbackMimeType = mimeType,
+            preferredFileName = fileName,
+          )
+      ) {
+        is ExportSaveResult.Saved -> {
+          ExportNotificationHelper.showExportSaved(context, result)
+          showToast(context.getString(R.string.file_export_saved, result.fileName))
+        }
+        ExportSaveResult.TooLarge -> {
+          showToast(context.getString(R.string.file_export_too_large))
+        }
+        ExportSaveResult.Failed -> {
+          showToast(context.getString(R.string.download_failed))
+        }
+      }
+    }
+  }
 
   fun destroyWebView(wv: AppWebView?) {
     if (wv == null) return
@@ -186,6 +455,7 @@ fun WebAppScreen(
     val observer = LifecycleEventObserver { _, event ->
       when (event) {
         Lifecycle.Event.ON_RESUME -> {
+          refreshPermissionStatuses()
           viewModel.onAppForegroundChanged(true, ::showToast)
           primaryWebView?.onResume()
           secondaryWebView?.onResume()
@@ -197,12 +467,13 @@ fun WebAppScreen(
           CookieManager.getInstance().flush()
         }
         Lifecycle.Event.ON_DESTROY -> {
-          pendingFileCallback?.onReceiveValue(null)
-          pendingFileCallback = null
+          cancelPendingFileCallback()
+          clearTempCaptureFile(deleteFile = true)
           pendingCameraRequest?.deny()
           pendingCameraRequest = null
           pendingGeoCallback?.invoke(pendingGeoOrigin, false, false)
           pendingGeoCallback = null
+          dismissPendingSitePermission(denyAndForget = false)
           destroyWebView(primaryWebView)
           primaryWebView = null
           destroyWebView(secondaryWebView)
@@ -221,6 +492,21 @@ fun WebAppScreen(
       customVideoCallback?.onCustomViewHidden()
       customVideoView = null
       customVideoCallback = null
+      return@BackHandler
+    }
+
+    if (pendingFileChooser != null) {
+      cancelPendingFileCallback()
+      return@BackHandler
+    }
+
+    if (pendingSitePermission != null) {
+      dismissPendingSitePermission(denyAndForget = false)
+      return@BackHandler
+    }
+
+    if (showPermissionsDialog) {
+      showPermissionsDialog = false
       return@BackHandler
     }
 
@@ -415,64 +701,125 @@ fun WebAppScreen(
         }
       },
       onShowFileChooser = { callback, params ->
-        pendingFileCallback?.onReceiveValue(null)
+        cancelPendingFileCallback()
         pendingFileCallback = callback
-        val mimeTypes = extractAcceptedMimeTypes(params?.acceptTypes)
-        val allowMultiple = params?.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
-        if (allowMultiple) {
-          multiFileLauncher.launch(mimeTypes)
+        val mode = params?.mode ?: WebChromeClient.FileChooserParams.MODE_OPEN
+        if (mode == WebChromeClient.FileChooserParams.MODE_SAVE) {
+          val hint =
+            FileAndMediaHelper.sanitizeExportFileName(
+              rawName = params?.filenameHint,
+              mimeType = params?.acceptTypes?.firstOrNull(),
+            )
+          try {
+            createDocumentLauncher.launch(hint)
+          } catch (_: ActivityNotFoundException) {
+            cancelPendingFileCallback()
+            showToast(ctx.getString(R.string.file_picker_unavailable))
+          }
+          true
         } else {
-          singleFileLauncher.launch(mimeTypes)
+          val mimeTypes = FileAndMediaHelper.extractAcceptedMimeTypes(params?.acceptTypes)
+          val allowMultiple = mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
+          val isCapture = params?.isCaptureEnabled == true
+          val cameraMode = FileAndMediaHelper.shouldOfferCameraOption(params?.acceptTypes, isCapture)
+          when {
+            isCapture && cameraMode == CameraChooserMode.VIDEO_ONLY -> {
+              startCameraCaptureFlow(CaptureLaunchKind.VIDEO)
+            }
+            isCapture && cameraMode == CameraChooserMode.IMAGE_ONLY -> {
+              startCameraCaptureFlow(CaptureLaunchKind.IMAGE)
+            }
+            cameraMode != CameraChooserMode.NONE -> {
+              pendingFileChooser =
+                PendingFileChooserState(
+                  mimeTypes = mimeTypes,
+                  allowMultiple = allowMultiple,
+                  cameraMode = cameraMode,
+                )
+            }
+            else -> {
+              launchFilePicker(mimeTypes, allowMultiple)
+            }
+          }
+          true
         }
-        true
       },
       onCameraPermissionRequested = { request ->
         val origin = request.origin?.toString()
         val wantsCamera =
           request.resources?.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE) == true
-        if (!WebSecurityPolicy.isHomeDomain(origin) || !wantsCamera) {
+        val normalizedOrigin = CredentialOrigin.normalizeHttpsOrigin(origin)
+        if (normalizedOrigin == null || !wantsCamera) {
           request.deny()
+        } else if (WebSecurityPolicy.isHomeDomain(normalizedOrigin)) {
+          grantOrRequestWebCamera(request)
         } else {
-          val granted =
-            ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) ==
-              PackageManager.PERMISSION_GRANTED
-          if (granted) {
-            request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
-          } else {
-            pendingCameraRequest?.deny()
-            pendingCameraRequest = request
-            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+          when (sitePermissionStore.getDecision(normalizedOrigin, SitePermissionType.CAMERA)) {
+            true -> grantOrRequestWebCamera(request)
+            false -> {
+              request.deny()
+              showToast(ctx.getString(R.string.permission_camera_denied))
+            }
+            null -> {
+              dismissPendingSitePermission(denyAndForget = false)
+              pendingSitePermission =
+                PendingSitePermissionPrompt(
+                  origin = normalizedOrigin,
+                  type = SitePermissionType.CAMERA,
+                  cameraRequest = request,
+                )
+            }
           }
         }
       },
+      onPermissionRequestCanceled = { canceled ->
+        if (pendingCameraRequest == canceled) {
+          pendingCameraRequest = null
+        }
+        if (pendingSitePermission?.cameraRequest == canceled) {
+          pendingSitePermission = null
+        }
+      },
       onGeolocationRequested = { origin, callback ->
-        if (!WebSecurityPolicy.isHomeDomain(origin)) {
+        val normalizedOrigin = CredentialOrigin.normalizeHttpsOrigin(origin)
+        if (normalizedOrigin == null) {
           callback.invoke(origin, false, false)
+        } else if (WebSecurityPolicy.isHomeDomain(normalizedOrigin)) {
+          grantOrRequestWebLocation(origin, callback)
         } else {
-          val hasFine =
-            ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) ==
-              PackageManager.PERMISSION_GRANTED
-          val hasCoarse =
-            ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) ==
-              PackageManager.PERMISSION_GRANTED
-          if (hasFine || hasCoarse) {
-            callback.invoke(origin, true, false)
-          } else {
-            pendingGeoCallback?.invoke(pendingGeoOrigin, false, false)
-            pendingGeoOrigin = origin
-            pendingGeoCallback = callback
-            locationPermissionLauncher.launch(
-              arrayOf(
-                Manifest.permission.ACCESS_COARSE_LOCATION,
-                Manifest.permission.ACCESS_FINE_LOCATION,
-              )
-            )
+          when (sitePermissionStore.getDecision(normalizedOrigin, SitePermissionType.LOCATION)) {
+            true -> grantOrRequestWebLocation(origin, callback)
+            false -> {
+              callback.invoke(origin, false, false)
+              showToast(ctx.getString(R.string.permission_location_denied))
+            }
+            null -> {
+              dismissPendingSitePermission(denyAndForget = false)
+              pendingSitePermission =
+                PendingSitePermissionPrompt(
+                  origin = normalizedOrigin,
+                  type = SitePermissionType.LOCATION,
+                  geoCallback = callback,
+                )
+            }
           }
         }
       },
       onDownload = { url, ua, disposition, mimeType ->
-        handleDownloadRequest(ctx, webViewFor(panelId), url, ua, disposition, mimeType, ::showToast)
+        handleDownloadRequest(
+          context = ctx,
+          webView = webViewFor(panelId),
+          url = url,
+          userAgent = ua,
+          contentDisposition = disposition,
+          mimeType = mimeType,
+          onDataExportReady = ::handleAsyncExport,
+          showToast = ::showToast,
+        )
       },
+      onDataExportReady = ::handleAsyncExport,
+      onExportTooLarge = { showToast(ctx.getString(R.string.file_export_too_large)) },
+      onExportFailed = { showToast(ctx.getString(R.string.download_failed)) },
       onShowCustomVideoView = { view, callback ->
         customVideoCallback?.onCustomViewHidden()
         customVideoView = view
@@ -648,6 +995,10 @@ fun WebAppScreen(
             onRefresh = { reloadPanel(uiState.activePanel) },
             onToggleSplitScreen = { viewModel.toggleSplitScreen() },
             onOpenSavedPasswords = { viewModel.openSavedCredentialsDialog() },
+            onOpenPermissions = {
+              refreshPermissionStatuses()
+              showPermissionsDialog = true
+            },
             onExit = { viewModel.requestExitDialog() },
           )
         }
@@ -756,6 +1107,79 @@ fun WebAppScreen(
               }
             },
             onDismiss = { viewModel.dismissAddEditCredentialDialog() },
+          )
+        }
+
+        pendingFileChooser?.let { chooser ->
+          FileImportChooserDialog(
+            cameraMode = chooser.cameraMode,
+            onTakePhoto = {
+              pendingFileChooser = null
+              startCameraCaptureFlow(CaptureLaunchKind.IMAGE)
+            },
+            onRecordVideo = {
+              pendingFileChooser = null
+              startCameraCaptureFlow(CaptureLaunchKind.VIDEO)
+            },
+            onPickFiles = {
+              pendingFileChooser = null
+              launchFilePicker(chooser.mimeTypes, chooser.allowMultiple)
+            },
+            onDismiss = { cancelPendingFileCallback() },
+          )
+        }
+
+        pendingSitePermission?.let { prompt ->
+          SitePermissionPromptDialog(
+            origin = prompt.origin,
+            permissionType = prompt.type,
+            onAllow = { rememberChoice ->
+              pendingSitePermission = null
+              if (rememberChoice) {
+                sitePermissionStore.rememberDecision(prompt.origin, prompt.type, true)
+                savedSiteDecisionCount = sitePermissionStore.countSavedDecisions()
+              }
+              if (prompt.cameraRequest != null) {
+                grantOrRequestWebCamera(prompt.cameraRequest)
+              } else if (prompt.geoCallback != null) {
+                grantOrRequestWebLocation(prompt.origin, prompt.geoCallback)
+              }
+            },
+            onDeny = { rememberChoice ->
+              dismissPendingSitePermission(denyAndForget = rememberChoice)
+            },
+          )
+        }
+
+        if (showPermissionsDialog) {
+          AppPermissionsDialog(
+            hasCameraPermission = hasCameraPermission,
+            hasLocationPermission = hasLocationPermission,
+            isGpsEnabled = isGpsEnabled,
+            savedSiteDecisionCount = savedSiteDecisionCount,
+            onRequestCamera = {
+              cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            },
+            onRequestLocation = {
+              locationPermissionLauncher.launch(
+                arrayOf(
+                  Manifest.permission.ACCESS_COARSE_LOCATION,
+                  Manifest.permission.ACCESS_FINE_LOCATION,
+                )
+              )
+            },
+            onOpenGpsSettings = {
+              FileAndMediaHelper.openLocationSettings(context)
+            },
+            onOpenAppSettings = {
+              FileAndMediaHelper.openAppPermissionSettings(context)
+            },
+            onResetSavedSites = {
+              sitePermissionStore.clearAll()
+              savedSiteDecisionCount = 0
+              showToast(context.getString(R.string.perm_sites_cleared_toast))
+            },
+            onDismiss = { showPermissionsDialog = false },
           )
         }
       }
