@@ -21,6 +21,8 @@ class AppWebView(context: Context) : WebView(context) {
   var onBlobDataReady: ((dataUrl: String, fileName: String, mimeType: String) -> Unit)? = null
   var onBlobDownloadFailed: (() -> Unit)? = null
   var onThemeColorDetected: ((colorArgb: Int?) -> Unit)? = null
+  var onCredentialsSubmitted: ((origin: String, username: String, password: String) -> Unit)? = null
+  var onLoginFormPresenceChanged: ((url: String, hasLoginForm: Boolean) -> Unit)? = null
 
   private val scrollBridge =
     object {
@@ -33,6 +35,26 @@ class AppWebView(context: Context) : WebView(context) {
       fun onThemeColorChanged(cssColor: String?) {
         val parsed = ThemeColorContrast.parseCssColor(cssColor)
         post { onThemeColorDetected?.invoke(parsed) }
+      }
+
+      @JavascriptInterface
+      fun onCredentialsSubmitted(username: String?, password: String?) {
+        val safeUser = username.orEmpty().trim().take(com.example.vault.LocalCredentialVault.MAX_USERNAME_LENGTH)
+        val safePass = password.orEmpty().take(com.example.vault.LocalCredentialVault.MAX_PASSWORD_LENGTH)
+        if (safePass.isEmpty()) return
+        post {
+          // Gunakan URL asli WebView (bukan nilai dari JS) untuk mencegah pemalsuan origin
+          val currentOrigin = com.example.vault.CredentialOrigin.normalizeHttpsOrigin(url) ?: return@post
+          onCredentialsSubmitted?.invoke(currentOrigin, safeUser, safePass)
+        }
+      }
+
+      @JavascriptInterface
+      fun onLoginFormPresence(hasForm: Boolean) {
+        post {
+          val currentUrl = url ?: return@post
+          onLoginFormPresenceChanged?.invoke(currentUrl, hasForm)
+        }
       }
 
       @JavascriptInterface
@@ -64,6 +86,90 @@ class AppWebView(context: Context) : WebView(context) {
 
   fun refreshThemeColorNow() {
     evaluateJavascript(READ_THEME_COLOR_JS, null)
+  }
+
+  fun refreshLoginFormPresence() {
+    evaluateJavascript(CHECK_LOGIN_FORM_JS, null)
+  }
+
+  fun fillCredentials(
+    expectedOrigin: String,
+    username: String,
+    password: String,
+    onResult: (Boolean) -> Unit,
+  ) {
+    if (!com.example.vault.CredentialOrigin.matchesOrigin(expectedOrigin, url)) {
+      onResult(false)
+      return
+    }
+    val quotedUser = org.json.JSONObject.quote(username)
+    val quotedPass = org.json.JSONObject.quote(password)
+    val js =
+      """
+      (function() {
+        try {
+          var userVal = $quotedUser;
+          var passVal = $quotedPass;
+          function isVisible(el) {
+            if (!el || el.disabled || el.readOnly) return false;
+            var style = window.getComputedStyle ? window.getComputedStyle(el) : null;
+            if (style && (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0')) return false;
+            var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+            return !rect || (rect.width > 0 && rect.height > 0);
+          }
+          function setNativeValue(input, value) {
+            var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+            if (setter && setter.set) {
+              setter.set.call(input, value);
+            } else {
+              input.value = value;
+            }
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          var pwInputs = Array.prototype.slice.call(document.querySelectorAll('input[type="password"]'));
+          var pw = pwInputs.filter(isVisible)[0] || pwInputs[0];
+          if (!pw) return false;
+          var scope = pw.form || document;
+          var allInputs = Array.prototype.slice.call(scope.querySelectorAll('input'));
+          var pwIdx = allInputs.indexOf(pw);
+          var userInput = null;
+          for (var i = (pwIdx >= 0 ? pwIdx - 1 : allInputs.length - 1); i >= 0; i--) {
+            var cand = allInputs[i];
+            var type = (cand.getAttribute('type') || 'text').toLowerCase();
+            if ((type === 'email' || type === 'text' || type === 'tel' || type === '') && isVisible(cand)) {
+              userInput = cand;
+              break;
+            }
+          }
+          if (!userInput && scope !== document) {
+            var docInputs = Array.prototype.slice.call(document.querySelectorAll('input'));
+            var dIdx = docInputs.indexOf(pw);
+            for (var j = (dIdx >= 0 ? dIdx - 1 : docInputs.length - 1); j >= 0; j--) {
+              var dc = docInputs[j];
+              var dt = (dc.getAttribute('type') || 'text').toLowerCase();
+              if ((dt === 'email' || dt === 'text' || dt === 'tel' || dt === '') && isVisible(dc)) {
+                userInput = dc;
+                break;
+              }
+            }
+          }
+          if (userInput && userVal) {
+            userInput.focus();
+            setNativeValue(userInput, userVal);
+          }
+          pw.focus();
+          setNativeValue(pw, passVal);
+          return true;
+        } catch (_) {
+          return false;
+        }
+      })();
+      """
+        .trimIndent()
+    evaluateJavascript(js) { result ->
+      onResult(result == "true")
+    }
   }
 
   fun downloadHttpsBlob(blobUrl: String, suggestedFileName: String, mimeType: String) {
@@ -219,6 +325,141 @@ class AppWebView(context: Context) : WebView(context) {
             if (mq.addEventListener) mq.addEventListener('change', scheduleReport);
           }
         }
+
+        if (!window.__appCredentialObserverInstalled) {
+          window.__appCredentialObserverInstalled = true;
+          var lastCaptureKey = '';
+          var lastCaptureMs = 0;
+          var lastHasLogin = null;
+          var loginCheckTimer = null;
+
+          function isVisibleInput(el) {
+            if (!el || el.disabled) return false;
+            var style = window.getComputedStyle ? window.getComputedStyle(el) : null;
+            if (style && (style.display === 'none' || style.visibility === 'hidden')) return false;
+            var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+            return !rect || (rect.width > 0 && rect.height > 0);
+          }
+
+          function reportLoginPresence() {
+            try {
+              if (!window.$BRIDGE_NAME || !window.$BRIDGE_NAME.onLoginFormPresence) return;
+              var pwNodes = document.querySelectorAll('input[type="password"]');
+              var hasVisible = false;
+              for (var i = 0; i < pwNodes.length; i++) {
+                if (isVisibleInput(pwNodes[i])) {
+                  hasVisible = true;
+                  break;
+                }
+              }
+              if (hasVisible !== lastHasLogin) {
+                lastHasLogin = hasVisible;
+                window.$BRIDGE_NAME.onLoginFormPresence(hasVisible);
+              }
+            } catch (_) {}
+          }
+
+          function scheduleLoginCheck() {
+            if (loginCheckTimer !== null) clearTimeout(loginCheckTimer);
+            loginCheckTimer = setTimeout(reportLoginPresence, 280);
+          }
+
+          function findUsernameNear(pwInput, scope) {
+            var list = Array.prototype.slice.call((scope || document).querySelectorAll('input'));
+            var idx = list.indexOf(pwInput);
+            for (var i = (idx >= 0 ? idx - 1 : list.length - 1); i >= 0; i--) {
+              var cand = list[i];
+              var type = (cand.getAttribute('type') || 'text').toLowerCase();
+              if ((type === 'email' || type === 'text' || type === 'tel' || type === '') && isVisibleInput(cand)) {
+                return (cand.value || '').trim();
+              }
+            }
+            if (scope && scope !== document) {
+              return findUsernameNear(pwInput, document);
+            }
+            return '';
+          }
+
+          function captureFromScope(scope) {
+            try {
+              if (!window.$BRIDGE_NAME || !window.$BRIDGE_NAME.onCredentialsSubmitted) return;
+              var root = scope || document;
+              var pwList = Array.prototype.slice.call(root.querySelectorAll('input[type="password"]'));
+              var pw = null;
+              for (var i = 0; i < pwList.length; i++) {
+                if (pwList[i].value && pwList[i].value.length > 0 && isVisibleInput(pwList[i])) {
+                  pw = pwList[i];
+                  break;
+                }
+              }
+              if (!pw) return;
+              var passVal = pw.value;
+              var userVal = findUsernameNear(pw, pw.form || root);
+              var key = userVal + '\u0000' + passVal;
+              var now = Date.now();
+              if (key === lastCaptureKey && now - lastCaptureMs < 1500) return;
+              lastCaptureKey = key;
+              lastCaptureMs = now;
+              window.$BRIDGE_NAME.onCredentialsSubmitted(userVal, passVal);
+            } catch (_) {}
+          }
+
+          document.addEventListener('submit', function(e) {
+            captureFromScope(e.target);
+          }, true);
+
+          document.addEventListener('keydown', function(e) {
+            if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT' && (e.target.type || '').toLowerCase() === 'password') {
+              captureFromScope(e.target.form || document);
+            }
+          }, true);
+
+          document.addEventListener('click', function(e) {
+            try {
+              var btn = e.target && e.target.closest ? e.target.closest('button, input[type="submit"]') : null;
+              if (!btn) return;
+              var btnType = (btn.getAttribute('type') || '').toLowerCase();
+              var label = ((btn.innerText || btn.value || '') + ' ' + (btn.getAttribute('aria-label') || '')).toLowerCase();
+              if (btnType === 'button' && /(show|hide|toggle|lihat|sembunyi|mata|eye)/.test(label)) {
+                return;
+              }
+              if (btnType === 'submit' || /(login|log in|sign in|masuk|submit|continue|lanjut|kirim|ok)/.test(label)) {
+                var scope = btn.form || btn.closest('form') || document;
+                captureFromScope(scope);
+              }
+            } catch (_) {}
+          }, true);
+
+          reportLoginPresence();
+          if (window.MutationObserver && document.body) {
+            var bodyObserver = new MutationObserver(scheduleLoginCheck);
+            bodyObserver.observe(document.body, { childList: true, subtree: true });
+          }
+        }
+      })();
+      """
+        .trimIndent()
+
+    private val CHECK_LOGIN_FORM_JS =
+      """
+      (function() {
+        try {
+          if (!window.$BRIDGE_NAME || !window.$BRIDGE_NAME.onLoginFormPresence) return;
+          var pwNodes = document.querySelectorAll('input[type="password"]');
+          var hasVisible = false;
+          for (var i = 0; i < pwNodes.length; i++) {
+            var el = pwNodes[i];
+            if (el.disabled) continue;
+            var style = window.getComputedStyle ? window.getComputedStyle(el) : null;
+            if (style && (style.display === 'none' || style.visibility === 'hidden')) continue;
+            var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+            if (!rect || (rect.width > 0 && rect.height > 0)) {
+              hasVisible = true;
+              break;
+            }
+          }
+          window.$BRIDGE_NAME.onLoginFormPresence(hasVisible);
+        } catch (_) {}
       })();
       """
         .trimIndent()

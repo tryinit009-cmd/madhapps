@@ -3,8 +3,12 @@ package com.example
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.update.ApkDownloadManager
+import com.example.vault.CredentialOrigin
+import com.example.vault.LocalCredentialVault
+import com.example.vault.VaultCipher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -40,5 +44,65 @@ class ExampleRobolectricTest {
     // Dismissing completion pop-up clears the flag so it does not appear again
     manager.clearJustUpdatedVersion()
     assertNull(manager.getJustUpdatedVersion())
+  }
+
+  @Test
+  fun `credentialVault scopes credentials strictly to https origins and handles updates`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val reverseCipher =
+      object : VaultCipher {
+        override fun encrypt(plainText: String): String = "enc:${plainText.reversed()}"
+        override fun decrypt(cipherText: String): String? =
+          if (cipherText.startsWith("enc:")) cipherText.removePrefix("enc:").reversed() else null
+      }
+    val vault = LocalCredentialVault(context, cipher = reverseCipher)
+
+    assertEquals(
+      "https://madhapps.ai.studio",
+      CredentialOrigin.normalizeHttpsOrigin("https://MADHAPPS.AI.STUDIO:443/login?next=/home"),
+    )
+    assertNull(CredentialOrigin.normalizeHttpsOrigin("http://madhapps.ai.studio/login"))
+    assertNull(CredentialOrigin.normalizeHttpsOrigin("https://user@madhapps.ai.studio/login"))
+    assertTrue(
+      CredentialOrigin.matchesOrigin(
+        "https://madhapps.ai.studio",
+        "https://madhapps.ai.studio/app/hr",
+      )
+    )
+    assertFalse(
+      CredentialOrigin.matchesOrigin(
+        "https://madhapps.ai.studio",
+        "https://evil.madhapps.ai.studio/login",
+      )
+    )
+
+    val firstPrompt =
+      vault.buildSavePromptIfNeeded("https://madhapps.ai.studio/login", "admin", "secret123")
+    assertNotNull(firstPrompt)
+    assertNull(firstPrompt?.existingCredentialId)
+
+    val afterSave =
+      vault.saveOrUpdate(
+        originRaw = "https://madhapps.ai.studio/login",
+        label = "Portal Utama",
+        username = "admin",
+        password = "secret123",
+      )
+    assertEquals(1, afterSave.size)
+    assertEquals(1, vault.findForUrl("https://madhapps.ai.studio/dashboard").size)
+    assertEquals(0, vault.findForUrl("https://other.ai.studio/login").size)
+
+    // Exact same credential should NOT prompt again
+    assertNull(vault.buildSavePromptIfNeeded("https://madhapps.ai.studio", "admin", "secret123"))
+
+    // Changed password for same origin+username should prompt update with existing ID
+    val updatePrompt =
+      vault.buildSavePromptIfNeeded("https://madhapps.ai.studio", "admin", "newSecret456")
+    assertNotNull(updatePrompt)
+    assertEquals(afterSave.first().id, updatePrompt?.existingCredentialId)
+    assertEquals("Portal Utama", updatePrompt?.existingLabel)
+
+    val afterDelete = vault.deleteById(afterSave.first().id)
+    assertTrue(afterDelete.isEmpty())
   }
 }

@@ -11,6 +11,11 @@ import com.example.update.UpdateDialogState
 import com.example.update.UpdateDownloadStatus
 import com.example.update.UpdateNotificationHelper
 import com.example.update.UpdateVersionParser
+import com.example.vault.CredentialOrigin
+import com.example.vault.LocalCredentialVault
+import com.example.vault.PendingCredentialPrompt
+import com.example.vault.SavedCredential
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,6 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class PanelId {
   PRIMARY,
@@ -47,6 +53,7 @@ data class PanelState(
   val errorState: WebErrorState? = null,
   val webViewSessionKey: Int = 0,
   val lastUrl: String = AppConfig.HOME_URL,
+  val hasLoginForm: Boolean = false,
 )
 
 data class WebUiState(
@@ -60,9 +67,33 @@ data class WebUiState(
   val showExitDialog: Boolean = false,
   val updateDialogState: UpdateDialogState? = null,
   val completedUpdateVersion: String? = null,
+  val savedCredentials: List<SavedCredential> = emptyList(),
+  val pendingCredentialPrompt: PendingCredentialPrompt? = null,
+  val showSavedCredentialsDialog: Boolean = false,
+  val showAutofillPickerDialog: Boolean = false,
+  val editingCredential: SavedCredential? = null,
+  val showAddEditCredentialDialog: Boolean = false,
+  val dismissedAutofillOrigin: String? = null,
 ) {
   val activePanelState: PanelState
     get() = if (isSplitScreen && activePanel == PanelId.SECONDARY) secondaryPanel else primaryPanel
+
+  val activeNormalizedOrigin: String?
+    get() = CredentialOrigin.normalizeHttpsOrigin(activePanelState.lastUrl)
+
+  val matchingActiveCredentials: List<SavedCredential>
+    get() {
+      val origin = activeNormalizedOrigin ?: return emptyList()
+      return savedCredentials.filter { it.origin == origin }
+    }
+
+  val showAutofillSuggestion: Boolean
+    get() {
+      val origin = activeNormalizedOrigin ?: return false
+      return activePanelState.hasLoginForm &&
+        matchingActiveCredentials.isNotEmpty() &&
+        dismissedAutofillOrigin != origin
+    }
 }
 
 class WebAppViewModel(application: Application) : AndroidViewModel(application) {
@@ -89,6 +120,7 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
   val secondaryThemeColor: StateFlow<Int?> = _secondaryThemeColor.asStateFlow()
 
   private val apkDownloadManager = ApkDownloadManager(application.applicationContext)
+  private val credentialVault = LocalCredentialVault(application.applicationContext)
   private var updatePollJob: Job? = null
   private var isAppInForeground = true
   private var lastNotifiedPercent = -1
@@ -110,6 +142,7 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
     if (justUpdated != null) {
       _uiState.update { it.copy(completedUpdateVersion = justUpdated) }
     }
+    loadSavedCredentials()
     checkForUpdatesInBackground()
   }
 
@@ -195,17 +228,40 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun onPageStarted(panelId: PanelId, url: String?, canGoBack: Boolean, canGoForward: Boolean) {
-    updatePanel(panelId) { panel ->
-      val nextUrl =
-        if (!url.isNullOrBlank() && url.startsWith("https://", ignoreCase = true)) url
-        else panel.lastUrl
-      panel.copy(
-        isLoading = true,
-        errorState = null,
-        canGoBack = canGoBack,
-        canGoForward = canGoForward,
-        lastUrl = nextUrl,
-      )
+    val newOrigin = CredentialOrigin.normalizeHttpsOrigin(url)
+    _uiState.update { state ->
+      val updatedPanel =
+        (if (panelId == PanelId.PRIMARY) state.primaryPanel else state.secondaryPanel).let { panel ->
+          val nextUrl =
+            if (!url.isNullOrBlank() && url.startsWith("https://", ignoreCase = true)) url
+            else panel.lastUrl
+          val originChanged =
+            newOrigin != null && newOrigin != CredentialOrigin.normalizeHttpsOrigin(panel.lastUrl)
+          panel.copy(
+            isLoading = true,
+            errorState = null,
+            canGoBack = canGoBack,
+            canGoForward = canGoForward,
+            lastUrl = nextUrl,
+            hasLoginForm = if (originChanged) false else panel.hasLoginForm,
+          )
+        }
+      val nextDismissed =
+        if (
+          panelId == state.activePanel &&
+            newOrigin != null &&
+            state.dismissedAutofillOrigin != null &&
+            state.dismissedAutofillOrigin != newOrigin
+        ) {
+          null
+        } else {
+          state.dismissedAutofillOrigin
+        }
+      if (panelId == PanelId.PRIMARY) {
+        state.copy(primaryPanel = updatedPanel, dismissedAutofillOrigin = nextDismissed)
+      } else {
+        state.copy(secondaryPanel = updatedPanel, dismissedAutofillOrigin = nextDismissed)
+      }
     }
   }
 
@@ -250,6 +306,131 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
         canGoForward = canGoForward,
       )
     }
+  }
+
+  fun onLoginFormPresenceChanged(panelId: PanelId, url: String, hasLoginForm: Boolean) {
+    updatePanel(panelId) { panel ->
+      val nextUrl =
+        if (url.startsWith("https://", ignoreCase = true)) url else panel.lastUrl
+      panel.copy(lastUrl = nextUrl, hasLoginForm = hasLoginForm)
+    }
+  }
+
+  fun onCredentialsSubmitted(origin: String, username: String, password: String) {
+    viewModelScope.launch {
+      val prompt =
+        withContext(Dispatchers.IO) {
+          credentialVault.buildSavePromptIfNeeded(origin, username, password)
+        }
+      if (prompt != null) {
+        _uiState.update { it.copy(pendingCredentialPrompt = prompt) }
+      }
+    }
+  }
+
+  private fun loadSavedCredentials() {
+    viewModelScope.launch {
+      val loaded = withContext(Dispatchers.IO) { credentialVault.getAll() }
+      _uiState.update { it.copy(savedCredentials = loaded) }
+    }
+  }
+
+  fun savePendingCredential(label: String, username: String, password: String, onSaved: () -> Unit) {
+    val prompt = _uiState.value.pendingCredentialPrompt ?: return
+    _uiState.update { it.copy(pendingCredentialPrompt = null) }
+    viewModelScope.launch {
+      val updated =
+        withContext(Dispatchers.IO) {
+          credentialVault.saveOrUpdate(
+            originRaw = prompt.origin,
+            label = label,
+            username = username,
+            password = password,
+            existingId = prompt.existingCredentialId,
+          )
+        }
+      _uiState.update { it.copy(savedCredentials = updated) }
+      onSaved()
+    }
+  }
+
+  fun dismissPendingCredentialPrompt() {
+    _uiState.update { it.copy(pendingCredentialPrompt = null) }
+  }
+
+  fun openSavedCredentialsDialog() {
+    loadSavedCredentials()
+    _uiState.update { it.copy(isMenuExpanded = false, showSavedCredentialsDialog = true) }
+  }
+
+  fun dismissSavedCredentialsDialog() {
+    _uiState.update { it.copy(showSavedCredentialsDialog = false) }
+  }
+
+  fun openAddCredentialDialog() {
+    _uiState.update {
+      it.copy(editingCredential = null, showAddEditCredentialDialog = true)
+    }
+  }
+
+  fun openEditCredentialDialog(credential: SavedCredential) {
+    _uiState.update {
+      it.copy(editingCredential = credential, showAddEditCredentialDialog = true)
+    }
+  }
+
+  fun dismissAddEditCredentialDialog() {
+    _uiState.update {
+      it.copy(editingCredential = null, showAddEditCredentialDialog = false)
+    }
+  }
+
+  fun saveCredentialEntry(
+    origin: String,
+    label: String,
+    username: String,
+    password: String,
+    existingId: String?,
+    onSaved: () -> Unit,
+  ) {
+    _uiState.update {
+      it.copy(editingCredential = null, showAddEditCredentialDialog = false)
+    }
+    viewModelScope.launch {
+      val updated =
+        withContext(Dispatchers.IO) {
+          credentialVault.saveOrUpdate(
+            originRaw = origin,
+            label = label,
+            username = username,
+            password = password,
+            existingId = existingId,
+          )
+        }
+      _uiState.update { it.copy(savedCredentials = updated) }
+      onSaved()
+    }
+  }
+
+  fun deleteCredential(credential: SavedCredential, onDeleted: () -> Unit) {
+    viewModelScope.launch {
+      val updated = withContext(Dispatchers.IO) { credentialVault.deleteById(credential.id) }
+      _uiState.update { it.copy(savedCredentials = updated) }
+      onDeleted()
+    }
+  }
+
+  fun openAutofillPicker() {
+    _uiState.update { it.copy(showAutofillPickerDialog = true) }
+  }
+
+  fun dismissAutofillPicker() {
+    _uiState.update { it.copy(showAutofillPickerDialog = false) }
+  }
+
+  fun dismissAutofillSuggestionForCurrentOrigin() {
+    val origin = _uiState.value.activeNormalizedOrigin
+    _uiState.update { it.copy(dismissedAutofillOrigin = origin) }
   }
 
   fun onErrorReceived(panelId: PanelId, isSslError: Boolean, message: String?, failingUrl: String) {

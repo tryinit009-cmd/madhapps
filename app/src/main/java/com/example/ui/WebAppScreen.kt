@@ -2,8 +2,14 @@ package com.example.ui
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.os.PersistableBundle
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
@@ -32,6 +38,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imeAnimationTarget
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
@@ -217,6 +224,26 @@ fun WebAppScreen(
       return@BackHandler
     }
 
+    if (uiState.showAddEditCredentialDialog) {
+      viewModel.dismissAddEditCredentialDialog()
+      return@BackHandler
+    }
+
+    if (uiState.showAutofillPickerDialog) {
+      viewModel.dismissAutofillPicker()
+      return@BackHandler
+    }
+
+    if (uiState.showSavedCredentialsDialog) {
+      viewModel.dismissSavedCredentialsDialog()
+      return@BackHandler
+    }
+
+    if (uiState.pendingCredentialPrompt != null) {
+      viewModel.dismissPendingCredentialPrompt()
+      return@BackHandler
+    }
+
     if (uiState.completedUpdateVersion != null) {
       viewModel.dismissUpdateCompletedDialog()
       return@BackHandler
@@ -276,7 +303,50 @@ fun WebAppScreen(
     wv.loadUrl(AppConfig.HOME_URL)
   }
 
-  fun buildWebViewForPanel(ctx: android.content.Context, panelId: PanelId): AppWebView {
+  fun copyToClipboard(text: String, isSensitive: Boolean) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    val clip = ClipData.newPlainText("MADHAPPS", text)
+    if (isSensitive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      clip.description.extras =
+        PersistableBundle().apply {
+          putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+    }
+    clipboard.setPrimaryClip(clip)
+    showToast(context.getString(R.string.password_copied_toast))
+  }
+
+  fun fillCredentialInActivePanel(credential: com.example.vault.SavedCredential) {
+    val activeWv = webViewFor(uiState.activePanel) ?: primaryWebView
+    if (activeWv == null) {
+      showToast(context.getString(R.string.password_fill_failed_toast))
+      return
+    }
+    activeWv.fillCredentials(
+      expectedOrigin = credential.origin,
+      username = credential.username,
+      password = credential.password,
+    ) { filled ->
+      if (filled) {
+        viewModel.dismissAutofillSuggestionForCurrentOrigin()
+        showToast(context.getString(R.string.password_filled_toast))
+      } else {
+        showToast(context.getString(R.string.password_fill_failed_toast))
+      }
+    }
+  }
+
+  fun openSavedOriginInActivePanel(originUrl: String) {
+    val panelId = uiState.activePanel
+    val wv = webViewFor(panelId) ?: primaryWebView
+    viewModel.dismissSavedCredentialsDialog()
+    if (wv != null && originUrl.startsWith("https://", ignoreCase = true)) {
+      viewModel.onRetryRequested(panelId)
+      wv.loadUrl(originUrl)
+    }
+  }
+
+  fun buildWebViewForPanel(ctx: Context, panelId: PanelId): AppWebView {
     return createConfiguredWebView(
       context = ctx,
       onUrlIntercepted = { url ->
@@ -311,6 +381,12 @@ fun WebAppScreen(
       },
       onProgress = { progress -> viewModel.onProgressChanged(panelId, progress) },
       onThemeColorChanged = { argb -> viewModel.onThemeColorChanged(panelId, argb) },
+      onCredentialsSubmitted = { origin, username, password ->
+        viewModel.onCredentialsSubmitted(origin, username, password)
+      },
+      onLoginFormPresenceChanged = { pageUrl, hasLoginForm ->
+        viewModel.onLoginFormPresenceChanged(panelId, pageUrl, hasLoginForm)
+      },
       onMainFrameError = { isSsl, msg, failingUrl ->
         viewModel.onErrorReceived(panelId, isSsl, msg, failingUrl)
       },
@@ -531,6 +607,24 @@ fun WebAppScreen(
           }
         }
 
+        // Saran Isi Login otomatis (1x ketuk) saat halaman memiliki form password & akun tersimpan
+        if (!uiState.isSplashVisible && customVideoView == null) {
+          val matching = uiState.matchingActiveCredentials
+          AutofillSuggestionBanner(
+            visible = uiState.showAutofillSuggestion,
+            matchingCount = matching.size,
+            onClickFill = {
+              if (matching.size == 1) {
+                fillCredentialInActivePanel(matching.first())
+              } else {
+                viewModel.openAutofillPicker()
+              }
+            },
+            onDismiss = { viewModel.dismissAutofillSuggestionForCurrentOrigin() },
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp),
+          )
+        }
+
         // Floating Button (tanpa outline) + menu cepat adaptif
         if (!uiState.isSplashVisible && customVideoView == null) {
           val activeState = uiState.activePanelState
@@ -553,6 +647,7 @@ fun WebAppScreen(
             onHome = { loadHome(uiState.activePanel) },
             onRefresh = { reloadPanel(uiState.activePanel) },
             onToggleSplitScreen = { viewModel.toggleSplitScreen() },
+            onOpenSavedPasswords = { viewModel.openSavedCredentialsDialog() },
             onExit = { viewModel.requestExitDialog() },
           )
         }
@@ -603,6 +698,65 @@ fun WebAppScreen(
               onDismiss = { viewModel.dismissUpdateDialog() },
             )
           }
+        }
+
+        uiState.pendingCredentialPrompt?.let { prompt ->
+          SavePasswordDialog(
+            prompt = prompt,
+            onSave = { label, user, pass ->
+              viewModel.savePendingCredential(label, user, pass) {
+                showToast(context.getString(R.string.password_saved_toast))
+              }
+            },
+            onDismiss = { viewModel.dismissPendingCredentialPrompt() },
+          )
+        }
+
+        if (uiState.showAutofillPickerDialog) {
+          AutofillPickerDialog(
+            credentials = uiState.matchingActiveCredentials,
+            onSelect = { selected ->
+              viewModel.dismissAutofillPicker()
+              fillCredentialInActivePanel(selected)
+            },
+            onDismiss = { viewModel.dismissAutofillPicker() },
+          )
+        }
+
+        if (uiState.showSavedCredentialsDialog) {
+          SavedCredentialsDialog(
+            credentials = uiState.savedCredentials,
+            activeUrl = uiState.activePanelState.lastUrl,
+            onAddNew = { viewModel.openAddCredentialDialog() },
+            onEdit = { item -> viewModel.openEditCredentialDialog(item) },
+            onDelete = { item ->
+              viewModel.deleteCredential(item) {
+                showToast(context.getString(R.string.password_deleted_toast))
+              }
+            },
+            onFill = { item ->
+              viewModel.dismissSavedCredentialsDialog()
+              fillCredentialInActivePanel(item)
+            },
+            onOpenOrigin = { origin -> openSavedOriginInActivePanel(origin) },
+            onCopyText = { text, isSensitive ->
+              copyToClipboard(text, isSensitive = isSensitive)
+            },
+            onDismiss = { viewModel.dismissSavedCredentialsDialog() },
+          )
+        }
+
+        if (uiState.showAddEditCredentialDialog) {
+          AddEditCredentialDialog(
+            initialOrigin = uiState.activeNormalizedOrigin ?: AppConfig.HOME_URL,
+            editing = uiState.editingCredential,
+            onSave = { origin, label, user, pass, existingId ->
+              viewModel.saveCredentialEntry(origin, label, user, pass, existingId) {
+                showToast(context.getString(R.string.password_saved_toast))
+              }
+            },
+            onDismiss = { viewModel.dismissAddEditCredentialDialog() },
+          )
         }
       }
     }

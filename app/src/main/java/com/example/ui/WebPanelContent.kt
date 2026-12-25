@@ -265,6 +265,8 @@ fun createConfiguredWebView(
   onHistoryUpdated: (AppWebView) -> Unit,
   onProgress: (Int) -> Unit,
   onThemeColorChanged: (Int?) -> Unit,
+  onCredentialsSubmitted: (origin: String, username: String, password: String) -> Unit,
+  onLoginFormPresenceChanged: (url: String, hasLoginForm: Boolean) -> Unit,
   onMainFrameError: (isSsl: Boolean, message: String?, failingUrl: String) -> Unit,
   onRendererGone: (AppWebView, didCrash: Boolean) -> Unit,
   onShowFileChooser: (ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams?) -> Boolean,
@@ -307,6 +309,8 @@ fun createConfiguredWebView(
   }
 
   webView.onThemeColorDetected = onThemeColorChanged
+  webView.onCredentialsSubmitted = onCredentialsSubmitted
+  webView.onLoginFormPresenceChanged = onLoginFormPresenceChanged
 
   webView.webViewClient =
     object : WebViewClient() {
@@ -329,6 +333,7 @@ fun createConfiguredWebView(
         super.doUpdateVisitedHistory(view, url, isReload)
         onHistoryUpdated(webView)
         webView.refreshThemeColorNow()
+        webView.refreshLoginFormPresence()
       }
 
       override fun onReceivedError(
