@@ -6,8 +6,7 @@ import android.content.Context
 import android.content.Intent
 
 /**
- * Menerima sinyal selesai unduhan dari DownloadManager bahkan ketika aplikasi ditutup atau berada
- * di latar belakang, lalu menampilkan notifikasi "Siap Dipasang" dengan tombol 1x ketuk.
+ * Menjaga kompatibilitas jika ada unduhan lama dari DownloadManager yang baru selesai.
  */
 class UpdateDownloadReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context?, intent: Intent?) {
@@ -19,21 +18,18 @@ class UpdateDownloadReceiver : BroadcastReceiver() {
     val pending = manager.getSavedPendingUpdate() ?: return
     if (pending.downloadId != completedId) return
 
-    when (manager.queryDownloadStatus(completedId)) {
+    when (val status = manager.queryDownloadStatus(completedId)) {
       is UpdateDownloadStatus.Ready -> {
         UpdateNotificationHelper.showReadyToInstall(
           context = context.applicationContext,
           tagName = pending.tagName,
-          releaseNotes = pending.notes,
-          downloadId = completedId,
-          fallbackReleaseUrl = pending.htmlUrl,
+          fileName = status.fileName,
         )
       }
       is UpdateDownloadStatus.Failed -> {
         UpdateNotificationHelper.showFailed(
           context = context.applicationContext,
           tagName = pending.tagName,
-          fallbackReleaseUrl = pending.htmlUrl,
         )
       }
       else -> Unit

@@ -126,6 +126,10 @@ class WebAppPolicyTest {
       )
     assertNotNull(selected)
     assertEquals("MADHAPPS-v1.0.2.apk", selected?.name)
+    assertEquals(
+      "MADHAPPS_v1.0.2.apk",
+      com.example.update.ApkDownloadManager.sanitizeApkFileName("MADHAPPS v1.0.2", "v1.0.2"),
+    )
   }
 
   @Test

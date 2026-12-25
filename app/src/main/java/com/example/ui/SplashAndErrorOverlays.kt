@@ -354,7 +354,7 @@ fun UpdateAvailableDialog(
   onDismiss: () -> Unit,
 ) {
   val status = updateState.status
-  val isDownloading = status is UpdateDownloadStatus.Downloading
+  val isBusy = status is UpdateDownloadStatus.Preparing || status is UpdateDownloadStatus.Downloading
   AlertDialog(
     onDismissRequest = onDismiss,
     icon = {
@@ -379,16 +379,35 @@ fun UpdateAvailableDialog(
     },
     text = {
       Column(modifier = Modifier.fillMaxWidth()) {
-        val notes =
-          updateState.release.notes.ifBlank { stringResource(R.string.update_no_notes) }
         Text(
-          text = notes,
+          text = stringResource(R.string.update_message_clean, updateState.release.tagName),
           style = MaterialTheme.typography.bodyMedium,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
-          maxLines = 4,
-          overflow = TextOverflow.Ellipsis,
         )
         when (status) {
+          UpdateDownloadStatus.Preparing -> {
+            Spacer(modifier = Modifier.height(16.dp))
+            Surface(
+              shape = RoundedCornerShape(14.dp),
+              color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Column(modifier = Modifier.padding(12.dp)) {
+                Text(
+                  text = stringResource(R.string.update_preparing),
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                LinearProgressIndicator(
+                  modifier = Modifier.fillMaxWidth().height(7.dp).clip(CircleShape),
+                  color = MaterialTheme.colorScheme.primary,
+                  trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                  strokeCap = StrokeCap.Round,
+                )
+              }
+            }
+          }
           is UpdateDownloadStatus.Downloading -> {
             Spacer(modifier = Modifier.height(16.dp))
             Surface(
@@ -437,6 +456,12 @@ fun UpdateAvailableDialog(
                     trackColor = MaterialTheme.colorScheme.surfaceVariant,
                     strokeCap = StrokeCap.Round,
                   )
+                  Spacer(modifier = Modifier.height(6.dp))
+                  Text(
+                    text = ApkDownloadManager.formatBytes(status.downloadedBytes),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
                 }
               }
             }
@@ -449,7 +474,11 @@ fun UpdateAvailableDialog(
               modifier = Modifier.fillMaxWidth(),
             ) {
               Text(
-                text = stringResource(R.string.update_ready),
+                text =
+                  stringResource(
+                    if (status.needsPermission) R.string.update_permission_needed
+                    else R.string.update_ready
+                  ),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.padding(12.dp),
@@ -471,7 +500,7 @@ fun UpdateAvailableDialog(
     confirmButton = {
       Button(
         onClick = onPrimaryAction,
-        enabled = !isDownloading,
+        enabled = !isBusy,
         modifier =
           Modifier
             .height(48.dp)
@@ -485,9 +514,14 @@ fun UpdateAvailableDialog(
         Text(
           text =
             when (status) {
+              UpdateDownloadStatus.Preparing -> stringResource(R.string.update_action_preparing)
               is UpdateDownloadStatus.Downloading ->
                 stringResource(R.string.update_action_downloading, status.progressPercent)
-              is UpdateDownloadStatus.Ready -> stringResource(R.string.update_action_install)
+              is UpdateDownloadStatus.Ready ->
+                stringResource(
+                  if (status.needsPermission) R.string.update_action_grant_install
+                  else R.string.update_action_install
+                )
               else -> stringResource(R.string.update_action_update)
             }
         )

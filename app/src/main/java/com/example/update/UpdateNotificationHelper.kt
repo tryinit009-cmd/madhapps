@@ -7,7 +7,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -17,18 +16,14 @@ import com.example.MadhappsActivity
 import com.example.R
 
 /**
- * Mengelola notifikasi pembaruan aplikasi yang informatif dan jelas:
- * - Saluran progres (IMPORTANCE_LOW): menampilkan bar progres, persentase, dan ukuran MB tanpa suara.
- * - Saluran siap pasang (IMPORTANCE_DEFAULT): menampilkan ringkasan catatan rilis dan tombol langsung
- *   "Pasang Sekarang" agar pengguna cukup 1x ketuk untuk memasang pembaruan.
+ * Mengelola notifikasi pembaruan aplikasi yang bersih (tanpa teks rilis/browser eksternal).
  */
 object UpdateNotificationHelper {
   private const val CHANNEL_PROGRESS_ID = "madhapps_update_progress"
   private const val CHANNEL_READY_ID = "madhapps_update_ready"
   private const val NOTIFICATION_ID_UPDATE = 4201
 
-  const val EXTRA_INSTALL_DOWNLOAD_ID = "com.example.madhapps.EXTRA_INSTALL_DOWNLOAD_ID"
-  const val EXTRA_FALLBACK_RELEASE_URL = "com.example.madhapps.EXTRA_FALLBACK_RELEASE_URL"
+  const val EXTRA_LAUNCH_DIRECT_INSTALL = "com.example.madhapps.EXTRA_LAUNCH_DIRECT_INSTALL"
   const val EXTRA_OPEN_UPDATE_DIALOG = "com.example.madhapps.EXTRA_OPEN_UPDATE_DIALOG"
 
   fun ensureChannels(context: Context) {
@@ -102,22 +97,17 @@ object UpdateNotificationHelper {
         "Menyiapkan unduhan • ${ApkDownloadManager.formatBytes(downloadedBytes)}"
       }
 
-    val detailText = "$sizeSummary\nBerjalan di latar belakang • Anda tetap bisa memakai aplikasi"
-
     val notification =
       NotificationCompat.Builder(context, CHANNEL_PROGRESS_ID)
         .setSmallIcon(android.R.drawable.stat_sys_download)
         .setContentTitle("Memperbarui ${AppConfig.APP_NAME} $tagName")
         .setContentText(sizeSummary)
-        .setSubText("Latar belakang")
-        .setStyle(NotificationCompat.BigTextStyle().bigText(detailText))
         .setProgress(100, progressPercent.coerceIn(0, 100), !hasKnownTotal)
         .setOngoing(true)
         .setOnlyAlertOnce(true)
         .setPriority(NotificationCompat.PRIORITY_LOW)
         .setCategory(NotificationCompat.CATEGORY_PROGRESS)
         .setContentIntent(openAppPendingIntent)
-        .addAction(0, "Lihat Progres", openAppPendingIntent)
         .build()
 
     notifySafely(context, notification)
@@ -126,9 +116,7 @@ object UpdateNotificationHelper {
   fun showReadyToInstall(
     context: Context,
     tagName: String,
-    releaseNotes: String,
-    downloadId: Long,
-    fallbackReleaseUrl: String,
+    fileName: String,
   ) {
     if (!canPostNotifications(context)) return
     ensureChannels(context)
@@ -136,8 +124,7 @@ object UpdateNotificationHelper {
     val installIntent =
       Intent(context, MadhappsActivity::class.java).apply {
         flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        putExtra(EXTRA_INSTALL_DOWNLOAD_ID, downloadId)
-        putExtra(EXTRA_FALLBACK_RELEASE_URL, fallbackReleaseUrl)
+        putExtra(EXTRA_LAUNCH_DIRECT_INSTALL, true)
       }
     val installPendingIntent =
       PendingIntent.getActivity(
@@ -147,24 +134,12 @@ object UpdateNotificationHelper {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
       )
 
-    val notesPreview =
-      releaseNotes.trim().takeIf { it.isNotEmpty() }?.let {
-        if (it.length > 140) it.take(137) + "…" else it
-      }
-    val bodyText =
-      if (notesPreview != null) {
-        "Ketuk untuk langsung memasang ${AppConfig.APP_NAME} $tagName.\n\nCatatan: $notesPreview"
-      } else {
-        "Unduhan selesai. Ketuk untuk langsung memasang ${AppConfig.APP_NAME} $tagName."
-      }
-
     val notification =
       NotificationCompat.Builder(context, CHANNEL_READY_ID)
         .setSmallIcon(android.R.drawable.stat_sys_download_done)
         .setContentTitle("${AppConfig.APP_NAME} $tagName siap dipasang")
-        .setContentText("Ketuk untuk langsung memasang pembaruan")
+        .setContentText("Ketuk untuk langsung memasang pembaruan ($fileName)")
         .setSubText("Selesai 100%")
-        .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
         .setProgress(0, 0, false)
         .setOngoing(false)
         .setAutoCancel(true)
@@ -180,20 +155,20 @@ object UpdateNotificationHelper {
   fun showFailed(
     context: Context,
     tagName: String,
-    fallbackReleaseUrl: String,
   ) {
     if (!canPostNotifications(context)) return
     ensureChannels(context)
 
-    val openReleaseIntent =
-      Intent(Intent.ACTION_VIEW, Uri.parse(fallbackReleaseUrl)).apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    val openAppIntent =
+      Intent(context, MadhappsActivity::class.java).apply {
+        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        putExtra(EXTRA_OPEN_UPDATE_DIALOG, true)
       }
-    val releasePendingIntent =
+    val openAppPendingIntent =
       PendingIntent.getActivity(
         context,
         103,
-        openReleaseIntent,
+        openAppIntent,
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
       )
 
@@ -201,11 +176,10 @@ object UpdateNotificationHelper {
       NotificationCompat.Builder(context, CHANNEL_READY_ID)
         .setSmallIcon(android.R.drawable.stat_notify_error)
         .setContentTitle("Gagal mengunduh ${AppConfig.APP_NAME} $tagName")
-        .setContentText("Ketuk untuk membuka halaman rilis di browser")
-        .setSubText("Perlu perhatian")
+        .setContentText("Buka aplikasi untuk mencoba mengunduh ulang")
         .setAutoCancel(true)
         .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-        .setContentIntent(releasePendingIntent)
+        .setContentIntent(openAppPendingIntent)
         .build()
 
     notifySafely(context, notification)

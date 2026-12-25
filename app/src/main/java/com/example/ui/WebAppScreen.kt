@@ -186,7 +186,7 @@ fun WebAppScreen(
     val observer = LifecycleEventObserver { _, event ->
       when (event) {
         Lifecycle.Event.ON_RESUME -> {
-          viewModel.onAppForegroundChanged(true)
+          viewModel.onAppForegroundChanged(true, ::showToast)
           primaryWebView?.onResume()
           secondaryWebView?.onResume()
         }
@@ -694,7 +694,7 @@ fun WebAppScreen(
           uiState.updateDialogState?.let { updateState ->
             UpdateAvailableDialog(
               updateState = updateState,
-              onPrimaryAction = { viewModel.startOrInstallUpdate() },
+              onPrimaryAction = { viewModel.startOrInstallUpdate(::showToast) },
               onDismiss = { viewModel.dismissUpdateDialog() },
             )
           }

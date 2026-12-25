@@ -105,4 +105,28 @@ class ExampleRobolectricTest {
     val afterDelete = vault.deleteById(afterSave.first().id)
     assertTrue(afterDelete.isEmpty())
   }
+
+  @Test
+  fun `updateVersionParser strips github release notes from parsed update info`() {
+    val parsed =
+      com.example.update.UpdateVersionParser.parseLatestReleaseJson(
+        """
+        {
+          "tag_name": "v1.0.2",
+          "name": "v1.0.2",
+          "body": "**Full Changelog**: https://github.com/tryinit009-cmd/madhapps/compare/v1.0.1...v1.0.2",
+          "html_url": "https://github.com/tryinit009-cmd/madhapps/releases/tag/v1.0.2",
+          "assets": [
+            {
+              "name": "MADHAPPS-v1.0.2.apk",
+              "browser_download_url": "https://github.com/tryinit009-cmd/madhapps/releases/download/v1.0.2/MADHAPPS-v1.0.2.apk",
+              "size": 123456
+            }
+          ]
+        }
+        """.trimIndent()
+      )
+    assertNotNull(parsed)
+    assertEquals("", parsed?.notes)
+  }
 }

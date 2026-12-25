@@ -7,6 +7,7 @@ import com.example.AppConfig
 import com.example.BuildConfig
 import com.example.update.ApkDownloadManager
 import com.example.update.GitHubReleaseClient
+import com.example.update.InstallLaunchResult
 import com.example.update.UpdateDialogState
 import com.example.update.UpdateDownloadStatus
 import com.example.update.UpdateNotificationHelper
@@ -123,6 +124,7 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
   private val credentialVault = LocalCredentialVault(application.applicationContext)
   private var updatePollJob: Job? = null
   private var isAppInForeground = true
+  private var pendingInstallAfterPermission = false
   private var lastNotifiedPercent = -1
   private var minSplashElapsed = false
   private var firstLoadSettled = false
@@ -537,8 +539,21 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
     _uiState.update { it.copy(showExitDialog = false) }
   }
 
-  fun onAppForegroundChanged(inForeground: Boolean) {
+  fun onAppForegroundChanged(inForeground: Boolean, onFeedback: ((String) -> Unit)? = null) {
     isAppInForeground = inForeground
+    if (!inForeground) return
+    val current = _uiState.value.updateDialogState ?: return
+    val ready = current.status as? UpdateDownloadStatus.Ready ?: return
+    val hasPermission = apkDownloadManager.canRequestPackageInstalls()
+    if (ready.needsPermission != !hasPermission) {
+      _uiState.update {
+        it.copy(updateDialogState = current.copy(status = ready.copy(needsPermission = !hasPermission)))
+      }
+    }
+    if (pendingInstallAfterPermission && hasPermission) {
+      pendingInstallAfterPermission = false
+      launchInstallerWithFeedback(ready.fileName, ready.downloadId, onFeedback ?: {})
+    }
   }
 
   fun dismissUpdateDialog() {
@@ -550,33 +565,103 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
     _uiState.update { it.copy(completedUpdateVersion = null) }
   }
 
-  fun startOrInstallUpdate() {
+  fun startOrInstallUpdate(onFeedback: (String) -> Unit) {
     val current = _uiState.value.updateDialogState ?: return
+    val appContext = getApplication<Application>().applicationContext
     when (val status = current.status) {
       is UpdateDownloadStatus.Ready -> {
         apkDownloadManager.markAutoTriggeredInstall(current.release.tagName)
-        apkDownloadManager.openInstallerOrFallback(status.downloadId, current.release.htmlUrl)
+        launchInstallerWithFeedback(status.fileName, status.downloadId, onFeedback)
       }
+      is UpdateDownloadStatus.Preparing,
       is UpdateDownloadStatus.Downloading -> Unit
       UpdateDownloadStatus.Idle,
       is UpdateDownloadStatus.Failed -> {
-        val forceRestart = status is UpdateDownloadStatus.Failed
-        val downloadId =
-          apkDownloadManager.getOrEnqueueDownload(current.release, forceRestart = forceRestart)
+        updatePollJob?.cancel()
         lastNotifiedPercent = -1
-        if (downloadId != null) {
-          _uiState.update {
-            it.copy(
-              updateDialogState =
-                current.copy(status = UpdateDownloadStatus.Downloading(0, 0L, -1L))
-            )
-          }
-          startPollingUpdateDownload(downloadId)
-        } else {
-          _uiState.update {
-            it.copy(updateDialogState = current.copy(status = UpdateDownloadStatus.Failed))
-          }
+        _uiState.update {
+          it.copy(updateDialogState = current.copy(status = UpdateDownloadStatus.Preparing))
         }
+        updatePollJob =
+          viewModelScope.launch {
+            val result =
+              apkDownloadManager.downloadApkDirectly(current.release) { progressStatus ->
+                _uiState.update { state ->
+                  val existing = state.updateDialogState ?: return@update state
+                  state.copy(updateDialogState = existing.copy(status = progressStatus))
+                }
+                if (progressStatus is UpdateDownloadStatus.Downloading && !isAppInForeground) {
+                  if (
+                    progressStatus.progressPercent != lastNotifiedPercent &&
+                      (progressStatus.progressPercent == 0 ||
+                        progressStatus.progressPercent - lastNotifiedPercent >= 5)
+                  ) {
+                    lastNotifiedPercent = progressStatus.progressPercent
+                    UpdateNotificationHelper.showDownloading(
+                      context = appContext,
+                      tagName = current.release.tagName,
+                      progressPercent = progressStatus.progressPercent,
+                      downloadedBytes = progressStatus.downloadedBytes,
+                      totalBytes = progressStatus.totalBytes,
+                    )
+                  }
+                }
+              }
+
+            _uiState.update { state ->
+              val existing = state.updateDialogState ?: return@update state
+              state.copy(updateDialogState = existing.copy(status = result))
+            }
+
+            when (result) {
+              is UpdateDownloadStatus.Ready -> {
+                if (isAppInForeground) {
+                  UpdateNotificationHelper.cancel(appContext)
+                  if (!apkDownloadManager.hasAutoTriggeredInstall(current.release.tagName)) {
+                    apkDownloadManager.markAutoTriggeredInstall(current.release.tagName)
+                    launchInstallerWithFeedback(result.fileName, result.downloadId, onFeedback)
+                  }
+                } else {
+                  UpdateNotificationHelper.showReadyToInstall(
+                    context = appContext,
+                    tagName = current.release.tagName,
+                    fileName = result.fileName,
+                  )
+                }
+              }
+              is UpdateDownloadStatus.Failed -> {
+                if (!isAppInForeground) {
+                  UpdateNotificationHelper.showFailed(
+                    context = appContext,
+                    tagName = current.release.tagName,
+                  )
+                }
+              }
+              else -> Unit
+            }
+          }
+      }
+    }
+  }
+
+  private fun launchInstallerWithFeedback(
+    fileName: String,
+    downloadId: Long,
+    onFeedback: (String) -> Unit,
+  ) {
+    val appContext = getApplication<Application>().applicationContext
+    when (apkDownloadManager.launchDirectInstaller(fileName = fileName, legacyDownloadId = downloadId)) {
+      InstallLaunchResult.LAUNCHED -> {
+        pendingInstallAfterPermission = false
+        onFeedback(appContext.getString(com.example.R.string.update_opening_installer))
+      }
+      InstallLaunchResult.NEEDS_PERMISSION -> {
+        pendingInstallAfterPermission = true
+        onFeedback(appContext.getString(com.example.R.string.update_permission_needed))
+      }
+      InstallLaunchResult.FAILED -> {
+        pendingInstallAfterPermission = false
+        onFeedback(appContext.getString(com.example.R.string.update_installer_unavailable))
       }
     }
   }
@@ -588,8 +673,8 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
       if (UpdateVersionParser.compareSemver(latest.tagName, BuildConfig.VERSION_NAME) <= 0) {
         return@launch
       }
-      val existing = apkDownloadManager.findExistingDownloadForTag(latest.tagName)
-      val initialStatus = existing?.second ?: UpdateDownloadStatus.Idle
+      val ready = apkDownloadManager.findReadyUpdateForTag(latest.tagName)
+      val initialStatus: UpdateDownloadStatus = ready ?: UpdateDownloadStatus.Idle
       _uiState.update {
         it.copy(
           updateDialogState =
@@ -599,79 +684,7 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
             )
         )
       }
-      if (existing != null && initialStatus is UpdateDownloadStatus.Downloading) {
-        lastNotifiedPercent = initialStatus.progressPercent
-        startPollingUpdateDownload(existing.first)
-      }
     }
-  }
-
-  private fun startPollingUpdateDownload(downloadId: Long) {
-    updatePollJob?.cancel()
-    updatePollJob =
-      viewModelScope.launch {
-        val appContext = getApplication<Application>().applicationContext
-        while (true) {
-          val status = apkDownloadManager.queryDownloadStatus(downloadId)
-          val release = _uiState.value.updateDialogState?.release
-          _uiState.update { state ->
-            val current = state.updateDialogState ?: return@update state
-            state.copy(updateDialogState = current.copy(status = status))
-          }
-          if (release != null) {
-            when (status) {
-              is UpdateDownloadStatus.Downloading -> {
-                if (
-                  !isAppInForeground &&
-                    status.progressPercent != lastNotifiedPercent &&
-                    (status.progressPercent == 0 ||
-                      status.progressPercent - lastNotifiedPercent >= 5)
-                ) {
-                  lastNotifiedPercent = status.progressPercent
-                  UpdateNotificationHelper.showDownloading(
-                    context = appContext,
-                    tagName = release.tagName,
-                    progressPercent = status.progressPercent,
-                    downloadedBytes = status.downloadedBytes,
-                    totalBytes = status.totalBytes,
-                  )
-                }
-              }
-              is UpdateDownloadStatus.Ready -> {
-                if (isAppInForeground) {
-                  UpdateNotificationHelper.cancel(appContext)
-                  if (!apkDownloadManager.hasAutoTriggeredInstall(release.tagName)) {
-                    apkDownloadManager.markAutoTriggeredInstall(release.tagName)
-                    apkDownloadManager.openInstallerOrFallback(status.downloadId, release.htmlUrl)
-                  }
-                } else {
-                  UpdateNotificationHelper.showReadyToInstall(
-                    context = appContext,
-                    tagName = release.tagName,
-                    releaseNotes = release.notes,
-                    downloadId = status.downloadId,
-                    fallbackReleaseUrl = release.htmlUrl,
-                  )
-                }
-              }
-              is UpdateDownloadStatus.Failed -> {
-                if (!isAppInForeground) {
-                  UpdateNotificationHelper.showFailed(
-                    context = appContext,
-                    tagName = release.tagName,
-                    fallbackReleaseUrl = release.htmlUrl,
-                  )
-                }
-              }
-              UpdateDownloadStatus.Idle -> Unit
-            }
-          }
-          if (status is UpdateDownloadStatus.Ready || status is UpdateDownloadStatus.Failed) {
-            break
-          }
-          delay(450L)
-        }
-      }
   }
 
   override fun onCleared() {

@@ -32,14 +32,11 @@ class MadhappsActivity : ComponentActivity() {
 
   private fun handleUpdateNotificationIntent(intent: Intent?) {
     if (intent == null) return
-    val downloadId =
-      intent.getLongExtra(UpdateNotificationHelper.EXTRA_INSTALL_DOWNLOAD_ID, -1L)
-    if (downloadId > 0L) {
-      val fallbackUrl =
-        intent.getStringExtra(UpdateNotificationHelper.EXTRA_FALLBACK_RELEASE_URL).orEmpty()
-      intent.removeExtra(UpdateNotificationHelper.EXTRA_INSTALL_DOWNLOAD_ID)
-      intent.removeExtra(UpdateNotificationHelper.EXTRA_FALLBACK_RELEASE_URL)
-      ApkDownloadManager(this).openInstallerOrFallback(downloadId, fallbackUrl)
+    val shouldInstall =
+      intent.getBooleanExtra(UpdateNotificationHelper.EXTRA_LAUNCH_DIRECT_INSTALL, false)
+    if (shouldInstall) {
+      intent.removeExtra(UpdateNotificationHelper.EXTRA_LAUNCH_DIRECT_INSTALL)
+      ApkDownloadManager(this).launchDirectInstaller()
     }
   }
 }
